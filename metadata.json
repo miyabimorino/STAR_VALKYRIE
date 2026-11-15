@@ -1,0 +1,6 @@
+{
+  "name": "STAR VALKYRIE // 240x320 Vertical WebGL Shooter",
+  "description": "Star Force-inspired 240x320 vertical scrolling arcade shoot-'em-up powered by a lightweight WebGL sprite engine with 24x24 animated pixel sprites for PC and mobile.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
