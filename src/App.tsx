@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Gamepad2,
   Pause,
   Play,
   RotateCcw,
@@ -12,6 +11,7 @@ import {
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
+  TILE_SIZE,
   WebGLSpriteEngine,
 } from './engine/WebGLSpriteEngine';
 import { StarValkyrieGame } from './game/StarValkyrieGame';
@@ -25,7 +25,6 @@ import {
 } from './game/spriteAtlas';
 import { loadCustomStage, saveCustomStage } from './game/stagePresets';
 import { CustomStageData, HudSnapshot, InputState, SpriteOverridesMap } from './game/types';
-import { VirtualArcadeControls } from './components/VirtualArcadeControls';
 import { EditorStudio } from './components/EditorStudio';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -68,6 +67,9 @@ export default function App() {
     touchDeltaX: 0,
     touchDeltaY: 0,
     touchActive: false,
+    pointerTargetX: null,
+    pointerTargetY: null,
+    pointerDown: false,
   });
 
   const dragPointerRef = useRef<{
@@ -80,7 +82,6 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [muted, setMuted] = useState(false);
   const [autoFire, setAutoFire] = useState(true);
-  const [showTouchPadOnDesktop, setShowTouchPadOnDesktop] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
 
   const [customStage, setCustomStage] = useState<CustomStageData>(() => loadCustomStage());
@@ -106,15 +107,27 @@ export default function App() {
     });
   }, []);
 
+  const clearTransientPointerInput = useCallback(() => {
+    inputRef.current.pointerTargetX = null;
+    inputRef.current.pointerTargetY = null;
+    inputRef.current.pointerDown = false;
+    inputRef.current.touchActive = false;
+    inputRef.current.touchDeltaX = 0;
+    inputRef.current.touchDeltaY = 0;
+    dragPointerRef.current.id = null;
+  }, []);
+
   const handleStartGame = useCallback(() => {
     soundEngine.unlock();
+    clearTransientPointerInput();
     gameRef.current?.startNewGame();
-  }, []);
+  }, [clearTransientPointerInput]);
 
   const handleTogglePause = useCallback(() => {
     soundEngine.unlock();
+    clearTransientPointerInput();
     gameRef.current?.togglePause();
-  }, []);
+  }, [clearTransientPointerInput]);
 
   const handleResetHighScore = useCallback(() => {
     gameRef.current?.resetHighScore();
@@ -164,16 +177,20 @@ export default function App() {
     setAtlasVersion((v) => v + 1);
   }, []);
 
-  const handleSwitchWorkspace = useCallback((target: 'play' | 'editor') => {
-    if (target === 'editor') {
-      if (gameRef.current?.getMode() === 'PLAYING') {
-        gameRef.current.togglePause();
+  const handleSwitchWorkspace = useCallback(
+    (target: 'play' | 'editor') => {
+      clearTransientPointerInput();
+      if (target === 'editor') {
+        if (gameRef.current?.getMode() === 'PLAYING') {
+          gameRef.current.togglePause();
+        }
+        setWorkspaceMode('editor');
+      } else {
+        setWorkspaceMode('play');
       }
-      setWorkspaceMode('editor');
-    } else {
-      setWorkspaceMode('play');
-    }
-  }, []);
+    },
+    [clearTransientPointerInput]
+  );
 
   const handleTestPlayCustomStage = useCallback(() => {
     soundEngine.unlock();
@@ -247,85 +264,47 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // PC Keyboard Listeners (active in Play mode)
+  // Reset transient pointer state on window blur
   useEffect(() => {
-    if (workspaceMode !== 'play') return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const code = e.code;
-      if (
-        code === 'ArrowLeft' ||
-        code === 'ArrowRight' ||
-        code === 'ArrowUp' ||
-        code === 'ArrowDown' ||
-        code === 'Space'
-      ) {
-        e.preventDefault();
-      }
-
-      soundEngine.unlock();
-
-      if (code === 'ArrowLeft' || code === 'KeyA') inputRef.current.left = true;
-      if (code === 'ArrowRight' || code === 'KeyD') inputRef.current.right = true;
-      if (code === 'ArrowUp' || code === 'KeyW') inputRef.current.up = true;
-      if (code === 'ArrowDown' || code === 'KeyS') inputRef.current.down = true;
-      if (code === 'KeyZ' || code === 'Space' || code === 'KeyJ') {
-        inputRef.current.fire = true;
-      }
-
-      if (code === 'KeyX' && !e.repeat) {
-        handleToggleAutoFire();
-      }
-
-      if ((code === 'KeyP' || code === 'Escape') && !e.repeat) {
-        gameRef.current?.togglePause();
-      }
-
-      if (code === 'Enter' && !e.repeat) {
-        const mode = gameRef.current?.getMode();
-        if (mode === 'TITLE' || mode === 'GAME_OVER') {
-          gameRef.current?.startNewGame();
-        } else if (mode === 'PAUSED') {
-          gameRef.current?.togglePause();
-        }
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      const code = e.code;
-      if (code === 'ArrowLeft' || code === 'KeyA') inputRef.current.left = false;
-      if (code === 'ArrowRight' || code === 'KeyD') inputRef.current.right = false;
-      if (code === 'ArrowUp' || code === 'KeyW') inputRef.current.up = false;
-      if (code === 'ArrowDown' || code === 'KeyS') inputRef.current.down = false;
-      if (code === 'KeyZ' || code === 'Space' || code === 'KeyJ') {
-        inputRef.current.fire = false;
-      }
-    };
-
     const onBlur = () => {
-      inputRef.current.left = false;
-      inputRef.current.right = false;
-      inputRef.current.up = false;
-      inputRef.current.down = false;
-      inputRef.current.fire = false;
+      inputRef.current.pointerDown = false;
+      inputRef.current.pointerTargetX = null;
+      inputRef.current.pointerTargetY = null;
       inputRef.current.touchActive = false;
+      dragPointerRef.current.id = null;
     };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [handleToggleAutoFire, workspaceMode]);
+    return () => window.removeEventListener('blur', onBlur);
+  }, []);
 
-  // Direct Canvas Touch / Pointer Drag (Relative 1:1 Logical Scaling)
+  const updateMouseTargetFromPointer = useCallback((clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const logicalX = ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH - TILE_SIZE / 2;
+    const logicalY = ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT - TILE_SIZE / 2;
+    inputRef.current.pointerTargetX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, logicalX));
+    inputRef.current.pointerTargetY = Math.max(20, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, logicalY));
+  }, []);
+
+  // PC Mouse Follow + Click Fire / Smartphone Relative Swipe
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (hud.mode !== 'PLAYING') return;
     e.preventDefault();
     soundEngine.unlock();
+
+    if (e.pointerType === 'mouse') {
+      inputRef.current.pointerDown = true;
+      updateMouseTargetFromPointer(e.clientX, e.clientY);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Touch / Pen: relative swipe control
+    inputRef.current.pointerTargetX = null;
+    inputRef.current.pointerTargetY = null;
     dragPointerRef.current = {
       id: e.pointerId,
       lastX: e.clientX,
@@ -336,6 +315,13 @@ export default function App() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (hud.mode !== 'PLAYING') return;
+
+    if (e.pointerType === 'mouse') {
+      updateMouseTargetFromPointer(e.clientX, e.clientY);
+      return;
+    }
+
     if (dragPointerRef.current.id !== e.pointerId) return;
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -348,17 +334,29 @@ export default function App() {
     dragPointerRef.current.lastX = e.clientX;
     dragPointerRef.current.lastY = e.clientY;
 
-    const scaleX = LOGICAL_WIDTH / rect.width;
-    const scaleY = LOGICAL_HEIGHT / rect.height;
+    const swipeSensitivity = 1.2;
+    const scaleX = (LOGICAL_WIDTH / rect.width) * swipeSensitivity;
+    const scaleY = (LOGICAL_HEIGHT / rect.height) * swipeSensitivity;
     inputRef.current.touchDeltaX += dxScreen * scaleX;
     inputRef.current.touchDeltaY += dyScreen * scaleY;
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse') {
+      inputRef.current.pointerDown = false;
+      return;
+    }
     if (dragPointerRef.current.id !== e.pointerId) return;
     e.preventDefault();
     dragPointerRef.current.id = null;
     inputRef.current.touchActive = false;
+  };
+
+  const handleCanvasPointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && !inputRef.current.pointerDown) {
+      inputRef.current.pointerTargetX = null;
+      inputRef.current.pointerTargetY = null;
+    }
   };
 
   return (
@@ -407,21 +405,8 @@ export default function App() {
             <>
               <button
                 type="button"
-                onClick={() => setShowTouchPadOnDesktop((v) => !v)}
-                className={`hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  showTouchPadOnDesktop
-                    ? 'bg-sky-500/15 border-sky-400/60 text-sky-300'
-                    : 'bg-[#0F1420] border-slate-700/80 text-slate-300 hover:text-white'
-                }`}
-              >
-                <Gamepad2 className="w-3.5 h-3.5" />
-                <span>仮想パッド</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={handleToggleAutoFire}
-                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   autoFire
                     ? 'bg-amber-500/15 border-amber-400/60 text-amber-300'
                     : 'bg-[#0F1420] border-slate-700/80 text-slate-300 hover:text-white'
@@ -466,9 +451,9 @@ export default function App() {
 
       {/* Main Play Workspace (kept mounted so WebGL context persists across Editor switches) */}
       <main
-        className={`flex-1 flex flex-col lg:flex-row items-center justify-center gap-6 px-3 py-2 lg:py-4 overflow-hidden ${
+        className={`${
           workspaceMode === 'play' ? 'flex' : 'hidden'
-        }`}
+        } flex-1 w-full max-w-5xl mx-auto flex-col lg:flex-row items-center justify-center gap-4 xl:gap-6 px-3 py-2 lg:py-3 overflow-hidden`}
       >
         {/* Compact Mobile Top Score Strip */}
         <div className="w-full max-w-[420px] lg:hidden flex items-center justify-between text-xs font-mono-arcade text-slate-300 px-1">
@@ -486,8 +471,8 @@ export default function App() {
         </div>
 
         {/* Arcade Screen Viewport (Strict 240x320 -> 3:4 Aspect) */}
-        <section className="relative flex-1 lg:flex-none flex items-center justify-center w-full max-h-[60dvh] sm:max-h-[68dvh] lg:max-h-[82dvh]">
-          <div className="relative h-full max-h-[60dvh] sm:max-h-[68dvh] lg:h-[78dvh] lg:max-h-[760px] aspect-[3/4] rounded-xl border border-slate-700/80 bg-[#05070D] overflow-hidden shadow-2xl">
+        <section className="relative flex-1 lg:flex-none flex items-center justify-center w-full lg:w-auto min-w-0">
+          <div className="relative aspect-[3/4] h-auto w-[min(60dvh,calc(100vw-1.5rem))] sm:w-[min(62dvh,calc(100vw-1.5rem))] lg:w-[min(56.25dvh,calc(100vw-19.5rem),525px)] rounded-xl border border-slate-700/80 bg-[#05070D] overflow-hidden shadow-2xl">
             {webglError ? (
               <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-2">
                 <p className="text-sm font-semibold text-rose-400">WebGL初期化エラー</p>
@@ -502,7 +487,8 @@ export default function App() {
                 onPointerMove={handleCanvasPointerMove}
                 onPointerUp={handleCanvasPointerUp}
                 onPointerCancel={handleCanvasPointerUp}
-                className="w-full h-full block pixelated-canvas cursor-crosshair touch-none"
+                onPointerLeave={handleCanvasPointerLeave}
+                className="w-full h-full block pixelated-canvas cursor-crosshair touch-none select-none"
                 style={{ touchAction: 'none' }}
               />
             )}
@@ -548,9 +534,9 @@ export default function App() {
                 </div>
 
                 <div className="w-full border-t border-slate-800/80 pt-3 text-[11px] text-slate-400 leading-relaxed">
-                  <span>PC: WASD / 矢印移動 · Z / Space ショット</span>
+                  <span>PC: マウス移動で自機操作 · 左クリックでショット</span>
                   <span className="block sm:inline sm:before:content-['·'] sm:before:mx-1.5">
-                    スマホ: 画面ドラッグ移動 / 下部パッド
+                    スマホ: 画面スワイプで移動
                   </span>
                 </div>
               </div>
@@ -626,8 +612,8 @@ export default function App() {
         </section>
 
         {/* Desktop Side Panel */}
-        <aside className="hidden lg:flex flex-col w-72 shrink-0 gap-5 bg-[#0F1420] border border-slate-800 rounded-xl p-5">
-          <div className="space-y-3 border-b border-slate-800 pb-4">
+        <aside className="hidden lg:flex flex-col w-64 xl:w-72 shrink-0 gap-3.5 bg-[#0F1420] border border-slate-800 rounded-xl p-4 max-h-[82dvh] overflow-y-auto">
+          <div className="space-y-2.5 border-b border-slate-800 pb-3.5">
             <div className="flex items-baseline justify-between">
               <span className="text-xs text-slate-400">HIGH SCORE</span>
               <span className="font-mono-arcade text-base font-bold text-amber-300">
@@ -705,16 +691,16 @@ export default function App() {
 
           {/* Controls Summary */}
           <div className="space-y-2.5 text-xs text-slate-300">
-            <h3 className="font-semibold text-slate-100">操作方法 (PC / タッチ)</h3>
+            <h3 className="font-semibold text-slate-100">操作方法 (マウス / スワイプ)</h3>
             <div className="space-y-1.5 text-slate-400 leading-relaxed">
               <p>
-                <span className="text-slate-200 font-medium">移動:</span> WASD / 矢印キー / 画面ドラッグ
+                <span className="text-slate-200 font-medium">PC:</span> マウス移動で自機追従 / 左クリックでショット
               </p>
               <p>
-                <span className="text-slate-200 font-medium">ショット:</span> Z / Space / X(連射切替)
+                <span className="text-slate-200 font-medium">スマホ:</span> 画面スワイプで移動 / タッチ中オートショット
               </p>
               <p>
-                <span className="text-slate-200 font-medium">ポーズ:</span> P / Esc
+                <span className="text-slate-200 font-medium">補助:</span> 上部ボタンで連射ON/OFF・一時停止
               </p>
             </div>
           </div>
@@ -761,18 +747,6 @@ export default function App() {
           onTestPlayStage={handleTestPlayCustomStage}
           onReturnToPlay={() => handleSwitchWorkspace('play')}
         />
-      )}
-
-      {/* Mobile / Touch Virtual Arcade Controls */}
-      {workspaceMode === 'play' && (
-        <footer className={`shrink-0 ${showTouchPadOnDesktop ? 'block' : 'lg:hidden'}`}>
-          <VirtualArcadeControls
-            inputRef={inputRef}
-            autoFire={autoFire}
-            onToggleAutoFire={handleToggleAutoFire}
-            onUnlockAudio={() => soundEngine.unlock()}
-          />
-        </footer>
       )}
     </div>
   );

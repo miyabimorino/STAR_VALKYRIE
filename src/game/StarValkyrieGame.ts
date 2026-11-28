@@ -133,6 +133,7 @@ export class StarValkyrieGame {
   private playerX = (LOGICAL_WIDTH - TILE_SIZE) / 2;
   private playerY = LOGICAL_HEIGHT - 44;
   private playerBank: -1 | 0 | 1 = 0;
+  private bankHoldTimer = 0;
   private poweredUp = false;
   private invulnTimer = 0;
   private respawnTimer = 0;
@@ -536,11 +537,14 @@ export class StarValkyrieGame {
       if (this.respawnTimer <= 0) {
         this.playerX = (LOGICAL_WIDTH - TILE_SIZE) / 2;
         this.playerY = LOGICAL_HEIGHT - 44;
+        this.playerBank = 0;
+        this.bankHoldTimer = 0;
         this.invulnTimer = 2.4;
       }
       return;
     }
 
+    const prevX = this.playerX;
     const moveSpeed = this.poweredUp ? 136 : 122;
     let dx = 0;
     let dy = 0;
@@ -558,27 +562,52 @@ export class StarValkyrieGame {
     this.playerX += dx * moveSpeed * dt + input.touchDeltaX;
     this.playerY += dy * moveSpeed * dt + input.touchDeltaY;
 
-    this.playerX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, this.playerX));
-    this.playerY = Math.max(20, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, this.playerY));
+    // PC Mouse tracking: smoothly follow cursor position inside 240x320 arena
+    if (input.pointerTargetX !== null && input.pointerTargetY !== null) {
+      const diffX = input.pointerTargetX - this.playerX;
+      const diffY = input.pointerTargetY - this.playerY;
+      const dist = Math.hypot(diffX, diffY);
+      const maxFollowStep = 1080 * dt;
+      if (dist <= maxFollowStep || dist < 0.01) {
+        this.playerX = input.pointerTargetX;
+        this.playerY = input.pointerTargetY;
+      } else {
+        const ratio = maxFollowStep / dist;
+        this.playerX += diffX * ratio;
+        this.playerY += diffY * ratio;
+      }
+    }
 
-    // Banking sprite animation state
-    if (dx < -0.1 || input.touchDeltaX < -0.4) {
+    const minPlayerY = this.poweredUp ? 32 : 20;
+    this.playerX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, this.playerX));
+    this.playerY = Math.max(minPlayerY, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, this.playerY));
+
+    // Banking sprite animation state with short hold timer to prevent flicker between pointer frames
+    const frameDeltaX = this.playerX - prevX;
+    if (frameDeltaX < -0.35 || dx < -0.1) {
       this.playerBank = -1;
-    } else if (dx > 0.1 || input.touchDeltaX > 0.4) {
+      this.bankHoldTimer = 0.085;
+    } else if (frameDeltaX > 0.35 || dx > 0.1) {
       this.playerBank = 1;
+      this.bankHoldTimer = 0.085;
+    } else if (this.bankHoldTimer > 0) {
+      this.bankHoldTimer = Math.max(0, this.bankHoldTimer - dt);
+      if (this.bankHoldTimer === 0) {
+        this.playerBank = 0;
+      }
     } else {
       this.playerBank = 0;
     }
 
-    // Firing (Keyboard fire, Auto-Fire toggle, or active Touch Drag auto-fires)
+    // Firing (Auto-Fire toggle, PC mouse click, or active smartphone touch swipe)
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
-    const wantsFire = input.fire || input.autoFire || input.touchActive;
+    const wantsFire = input.fire || input.autoFire || input.pointerDown || input.touchActive;
 
     if (wantsFire && this.fireCooldown <= 0 && this.shots.length < (this.poweredUp ? 12 : 8)) {
       this.fireCooldown = this.poweredUp ? 0.085 : 0.115;
       this.shots.push({
         x: this.playerX,
-        y: this.playerY - 10,
+        y: this.poweredUp ? this.playerY - 24 : this.playerY - 10,
         vx: 0,
         vy: -320,
         powered: this.poweredUp,
@@ -586,10 +615,10 @@ export class StarValkyrieGame {
       });
 
       if (this.poweredUp) {
-        // Side micro-bolts for wide twin-wing coverage
+        // Side micro-bolts fired from the Twin wing unit (+16px above player)
         this.shots.push({
           x: this.playerX - 9,
-          y: this.playerY - 6,
+          y: this.playerY - 20,
           vx: -28,
           vy: -305,
           powered: false,
@@ -597,7 +626,7 @@ export class StarValkyrieGame {
         });
         this.shots.push({
           x: this.playerX + 9,
-          y: this.playerY - 6,
+          y: this.playerY - 20,
           vx: 28,
           vy: -305,
           powered: false,
@@ -1235,11 +1264,11 @@ export class StarValkyrieGame {
     if (this.invulnTimer > 0 || this.respawnTimer > 0) return;
 
     if (this.poweredUp) {
-      // Purser wing armor absorbs 1 hit!
+      // Twin unit absorbs 1 hit!
       this.poweredUp = false;
       this.invulnTimer = 1.8;
-      this.spawnExplosion(this.playerX, this.playerY, 1.1);
-      this.addPopup('ARMOR LOST', this.playerX - 18, this.playerY - 10, 1.0, 1, 0.55, 0.2);
+      this.spawnExplosion(this.playerX, this.playerY - 16, 1.1);
+      this.addPopup('TWIN LOST', this.playerX - 18, this.playerY - 22, 1.0, 1, 0.55, 0.2);
       soundEngine.playExplosion(false);
       this.emitHud();
       return;
@@ -1405,21 +1434,24 @@ export class StarValkyrieGame {
       e.drawRect(b.x, b.y - 5, Math.ceil(48 * ratio), 3, 0.95, 0.25, 0.25, 1);
     }
 
-    // 8. Player Fighter (24x24, 4 normal + 4 powered animation patterns)
+    // 8. Player Fighter + Twin Unit (Twin rendered 16px above player)
     if (this.mode !== 'TITLE' && this.mode !== 'GAME_OVER' && this.respawnTimer <= 0) {
       const blinkSkip = this.invulnTimer > 0 && Math.floor(this.invulnTimer * 18) % 2 === 0;
       if (!blinkSkip) {
         const thrusterFrame = Math.floor(this.globalTime * 16) % 2;
-        let playerTile: number;
+
         if (this.poweredUp) {
-          if (this.playerBank < 0) playerTile = SPRITES.PLAYER_PWR_LEFT;
-          else if (this.playerBank > 0) playerTile = SPRITES.PLAYER_PWR_RIGHT;
-          else playerTile = SPRITES.PLAYER_PWR_IDLE_0 + thrusterFrame;
-        } else {
-          if (this.playerBank < 0) playerTile = SPRITES.PLAYER_LEFT;
-          else if (this.playerBank > 0) playerTile = SPRITES.PLAYER_RIGHT;
-          else playerTile = SPRITES.PLAYER_IDLE_0 + thrusterFrame;
+          let twinTile: number;
+          if (this.playerBank < 0) twinTile = SPRITES.PLAYER_PWR_LEFT;
+          else if (this.playerBank > 0) twinTile = SPRITES.PLAYER_PWR_RIGHT;
+          else twinTile = SPRITES.PLAYER_PWR_IDLE_0 + thrusterFrame;
+          e.drawSprite(twinTile, this.playerX, this.playerY - 16);
         }
+
+        let playerTile: number;
+        if (this.playerBank < 0) playerTile = SPRITES.PLAYER_LEFT;
+        else if (this.playerBank > 0) playerTile = SPRITES.PLAYER_RIGHT;
+        else playerTile = SPRITES.PLAYER_IDLE_0 + thrusterFrame;
         e.drawSprite(playerTile, this.playerX, this.playerY);
       }
     }

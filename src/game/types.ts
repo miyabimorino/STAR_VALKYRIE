@@ -27,10 +27,14 @@ export interface InputState {
   down: boolean;
   fire: boolean;
   autoFire: boolean;
-  // Continuous relative drag delta in logical 240x320 coordinates
+  // Continuous relative swipe delta in logical 240x320 coordinates
   touchDeltaX: number;
   touchDeltaY: number;
   touchActive: boolean;
+  // Absolute PC mouse pointer target in logical 240x320 coordinates
+  pointerTargetX: number | null;
+  pointerTargetY: number | null;
+  pointerDown: boolean;
 }
 
 export interface CustomGroundPlacement {
