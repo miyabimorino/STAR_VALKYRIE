@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
   Download,
   Eraser,
   FlipHorizontal2,
@@ -9,8 +18,10 @@ import {
   Pipette,
   Play,
   RotateCcw,
+  SquareDashed,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import { TILE_SIZE } from '../engine/WebGLSpriteEngine';
 import {
@@ -35,7 +46,31 @@ interface SpritePixelEditorProps {
   onPlayGame: () => void;
 }
 
-type PixelTool = 'pen' | 'erase' | 'fill' | 'eyedropper';
+type PixelTool = 'pen' | 'erase' | 'fill' | 'eyedropper' | 'select' | 'paste';
+
+interface RectSelection {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface ClipboardBuffer {
+  w: number;
+  h: number;
+  originX: number;
+  originY: number;
+  pixels: Uint8ClampedArray;
+  sourceLabel: string;
+}
+
+interface FloatingPaste {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pixels: Uint8ClampedArray;
+}
 
 const CANVAS_DRAW_SIZE = 360; // 24 * 15 = 360px
 const PIXEL_CELL = CANVAS_DRAW_SIZE / TILE_SIZE; // 15px
@@ -67,6 +102,12 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   const animPreviewRef = useRef<HTMLCanvasElement | null>(null);
   const importPngRef = useRef<HTMLInputElement | null>(null);
   const paintingRef = useRef(false);
+  const selectAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const pasteDragRef = useRef<{
+    startCoord: { x: number; y: number };
+    startPos: { x: number; y: number };
+    moved: boolean;
+  } | null>(null);
   const undoStackRef = useRef<ImageData[]>([]);
 
   const [selectedEntryId, setSelectedEntryId] = useState<string>(SPRITE_CATALOG[0].id);
@@ -76,24 +117,52 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   const [showGrid, setShowGrid] = useState(true);
   const [animFps, setAnimFps] = useState(8);
   const [cursorCoord, setCursorCoord] = useState<string>('X: 0, Y: 0');
+  const [selection, setSelection] = useState<RectSelection | null>(null);
+  const [clipboard, setClipboard] = useState<ClipboardBuffer | null>(null);
+  const [floatingPaste, setFloatingPaste] = useState<FloatingPaste | null>(null);
+  const [skipTransparentPaste, setSkipTransparentPaste] = useState(false);
 
   const selectedEntry = useMemo(
     () => SPRITE_CATALOG.find((e) => e.id === selectedEntryId) ?? SPRITE_CATALOG[0],
     [selectedEntryId]
   );
 
-  // Switch frame when entry changes
+  const activeFrameIndex = useMemo(() => {
+    const idx = selectedEntry.frames.findIndex((f) => f.tileId === selectedTileId);
+    return idx >= 0 ? idx : 0;
+  }, [selectedEntry, selectedTileId]);
+
+  const activeFrame = selectedEntry.frames[activeFrameIndex] ?? selectedEntry.frames[0];
+
+  // Switch frame when entry changes (preserve clipboard so cross-sprite/pattern paste works)
   const handleSelectEntry = (entryId: string) => {
     const entry = SPRITE_CATALOG.find((e) => e.id === entryId);
     if (!entry) return;
     setSelectedEntryId(entryId);
     setSelectedTileId(entry.frames[0].tileId);
     undoStackRef.current = [];
+    selectAnchorRef.current = null;
+    pasteDragRef.current = null;
+    setSelection(null);
+    setFloatingPaste(null);
+    if (tool === 'paste') setTool('pen');
   };
 
   const handleSelectTile = (tileId: number) => {
     setSelectedTileId(tileId);
     undoStackRef.current = [];
+    selectAnchorRef.current = null;
+    pasteDragRef.current = null;
+    setSelection(null);
+    setFloatingPaste(null);
+    if (tool === 'paste') setTool('pen');
+  };
+
+  const handleStepFrame = (delta: -1 | 1) => {
+    const total = selectedEntry.frames.length;
+    if (total <= 1) return;
+    const nextIdx = (activeFrameIndex + delta + total) % total;
+    handleSelectTile(selectedEntry.frames[nextIdx].tileId);
   };
 
   // Draw the 24x24 pixel grid onto the editor canvas
@@ -126,6 +195,38 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
       }
     }
 
+    // Floating paste pixel layer (exact 1:1 preview with drag/nudge positioning)
+    if (floatingPaste) {
+      for (let row = 0; row < floatingPaste.h; row++) {
+        const dy = floatingPaste.y + row;
+        if (dy < 0 || dy >= TILE_SIZE) continue;
+        for (let col = 0; col < floatingPaste.w; col++) {
+          const dx = floatingPaste.x + col;
+          if (dx < 0 || dx >= TILE_SIZE) continue;
+          const pIdx = (row * floatingPaste.w + col) * 4;
+          const r = floatingPaste.pixels[pIdx];
+          const g = floatingPaste.pixels[pIdx + 1];
+          const b = floatingPaste.pixels[pIdx + 2];
+          const a = floatingPaste.pixels[pIdx + 3];
+          if (a === 0) {
+            if (!skipTransparentPaste) {
+              const checker = (dx + dy) % 2 === 0 ? '#0C1220' : '#131C30';
+              ctx.fillStyle = checker;
+              ctx.fillRect(dx * PIXEL_CELL, dy * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
+            }
+            continue;
+          }
+          if (a < 255) {
+            const checker = (dx + dy) % 2 === 0 ? '#0C1220' : '#131C30';
+            ctx.fillStyle = checker;
+            ctx.fillRect(dx * PIXEL_CELL, dy * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
+          }
+          ctx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
+          ctx.fillRect(dx * PIXEL_CELL, dy * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
+        }
+      }
+    }
+
     if (showGrid) {
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
       ctx.lineWidth = 1;
@@ -150,7 +251,48 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
       ctx.lineTo(CANVAS_DRAW_SIZE, 12 * PIXEL_CELL + 0.5);
       ctx.stroke();
     }
-  }, [atlasCanvas, atlasVersion, selectedTileId, showGrid]);
+
+    if (floatingPaste) {
+      const rx = floatingPaste.x * PIXEL_CELL;
+      const ry = floatingPaste.y * PIXEL_CELL;
+      const rw = floatingPaste.w * PIXEL_CELL;
+      const rh = floatingPaste.h * PIXEL_CELL;
+      ctx.save();
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(rx + 1, ry + 1, Math.max(1, rw - 2), Math.max(1, rh - 2));
+      ctx.strokeStyle = '#34D399';
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([5, 3]);
+      ctx.strokeRect(rx + 1, ry + 1, Math.max(1, rw - 2), Math.max(1, rh - 2));
+      ctx.restore();
+    } else if (selection) {
+      // Active rectangular selection marquee
+      const sx = selection.x * PIXEL_CELL;
+      const sy = selection.y * PIXEL_CELL;
+      const sw = selection.w * PIXEL_CELL;
+      const sh = selection.h * PIXEL_CELL;
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.fillRect(sx, sy, sw, sh);
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sx + 1, sy + 1, Math.max(1, sw - 2), Math.max(1, sh - 2));
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(sx + 1, sy + 1, Math.max(1, sw - 2), Math.max(1, sh - 2));
+      ctx.restore();
+    }
+  }, [
+    atlasCanvas,
+    atlasVersion,
+    floatingPaste,
+    selectedTileId,
+    selection,
+    showGrid,
+    skipTransparentPaste,
+  ]);
 
   useEffect(() => {
     drawEditorGrid();
@@ -182,26 +324,255 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     return () => window.clearInterval(id);
   }, [animFps, atlasCanvas, atlasVersion, selectedEntry]);
 
-  const pushUndoSnapshot = () => {
+  const pushUndoSnapshot = useCallback(() => {
     const snap = getTileImageData(atlasCanvas, selectedTileId);
     undoStackRef.current.push(snap);
     if (undoStackRef.current.length > 25) {
       undoStackRef.current.shift();
     }
-  };
+  }, [atlasCanvas, selectedTileId]);
 
-  const commitTileChange = (imgData: ImageData) => {
-    putTileImageData(atlasCanvas, selectedTileId, imgData);
-    const dataUrl = encodeTileToDataUrl(atlasCanvas, selectedTileId);
-    onUpdateSprite(selectedTileId, dataUrl);
-    drawEditorGrid();
-  };
+  const commitTileChange = useCallback(
+    (imgData: ImageData) => {
+      putTileImageData(atlasCanvas, selectedTileId, imgData);
+      const dataUrl = encodeTileToDataUrl(atlasCanvas, selectedTileId);
+      onUpdateSprite(selectedTileId, dataUrl);
+      drawEditorGrid();
+    },
+    [atlasCanvas, drawEditorGrid, onUpdateSprite, selectedTileId]
+  );
 
-  const handleUndo = () => {
+  const pasteBufferAt = useCallback(
+    (pixels: Uint8ClampedArray, w: number, h: number, targetX: number, targetY: number) => {
+      pushUndoSnapshot();
+      const imgData = getTileImageData(atlasCanvas, selectedTileId);
+      for (let row = 0; row < h; row++) {
+        const dy = targetY + row;
+        if (dy < 0 || dy >= TILE_SIZE) continue;
+        for (let col = 0; col < w; col++) {
+          const dx = targetX + col;
+          if (dx < 0 || dx >= TILE_SIZE) continue;
+          const srcIdx = (row * w + col) * 4;
+          const a = pixels[srcIdx + 3];
+          if (skipTransparentPaste && a === 0) continue;
+          const dstIdx = (dy * TILE_SIZE + dx) * 4;
+          imgData.data[dstIdx] = pixels[srcIdx];
+          imgData.data[dstIdx + 1] = pixels[srcIdx + 1];
+          imgData.data[dstIdx + 2] = pixels[srcIdx + 2];
+          imgData.data[dstIdx + 3] = a;
+        }
+      }
+      commitTileChange(imgData);
+    },
+    [atlasCanvas, commitTileChange, pushUndoSnapshot, selectedTileId, skipTransparentPaste]
+  );
+
+  const clampFloatingPos = useCallback((x: number, y: number, w: number, h: number) => {
+    return {
+      x: Math.max(-(w - 1), Math.min(TILE_SIZE - 1, x)),
+      y: Math.max(-(h - 1), Math.min(TILE_SIZE - 1, y)),
+    };
+  }, []);
+
+  const startFloatingPaste = useCallback(
+    (atX?: number, atY?: number) => {
+      if (!clipboard) return;
+      const pos = clampFloatingPos(
+        atX ?? clipboard.originX,
+        atY ?? clipboard.originY,
+        clipboard.w,
+        clipboard.h
+      );
+      setFloatingPaste({
+        x: pos.x,
+        y: pos.y,
+        w: clipboard.w,
+        h: clipboard.h,
+        pixels: clipboard.pixels,
+      });
+      setSelection(null);
+      setTool('paste');
+    },
+    [clampFloatingPos, clipboard]
+  );
+
+  const commitFloatingPaste = useCallback(
+    (nextTool: PixelTool = 'pen') => {
+      if (!floatingPaste) return;
+      pasteBufferAt(
+        floatingPaste.pixels,
+        floatingPaste.w,
+        floatingPaste.h,
+        floatingPaste.x,
+        floatingPaste.y
+      );
+      const sx = Math.max(0, floatingPaste.x);
+      const sy = Math.max(0, floatingPaste.y);
+      const ex = Math.min(TILE_SIZE, floatingPaste.x + floatingPaste.w);
+      const ey = Math.min(TILE_SIZE, floatingPaste.y + floatingPaste.h);
+      setFloatingPaste(null);
+      pasteDragRef.current = null;
+      if (ex > sx && ey > sy) {
+        setSelection({ x: sx, y: sy, w: ex - sx, h: ey - sy });
+      }
+      setTool(nextTool);
+    },
+    [floatingPaste, pasteBufferAt]
+  );
+
+  const cancelFloatingPaste = useCallback((nextTool: PixelTool = 'pen') => {
+    setFloatingPaste(null);
+    pasteDragRef.current = null;
+    setTool(nextTool);
+  }, []);
+
+  const handlePasteSameOrigin = useCallback(() => {
+    if (!clipboard) return;
+    setFloatingPaste(null);
+    pasteDragRef.current = null;
+    pasteBufferAt(clipboard.pixels, clipboard.w, clipboard.h, clipboard.originX, clipboard.originY);
+    setSelection({
+      x: clipboard.originX,
+      y: clipboard.originY,
+      w: clipboard.w,
+      h: clipboard.h,
+    });
+    if (tool === 'paste') {
+      setTool('pen');
+    }
+  }, [clipboard, pasteBufferAt, tool]);
+
+  const nudgeFloatingPaste = useCallback(
+    (dx: number, dy: number) => {
+      setFloatingPaste((prev) => {
+        if (!prev) return null;
+        const pos = clampFloatingPos(prev.x + dx, prev.y + dy, prev.w, prev.h);
+        return { ...prev, x: pos.x, y: pos.y };
+      });
+    },
+    [clampFloatingPos]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (floatingPaste) {
+      cancelFloatingPaste('pen');
+      return;
+    }
     const prev = undoStackRef.current.pop();
     if (!prev) return;
     commitTileChange(prev);
+  }, [cancelFloatingPaste, commitTileChange, floatingPaste]);
+
+  const handleCopySelection = useCallback(
+    (rectOverride?: RectSelection) => {
+      const targetRect = rectOverride ?? selection;
+      if (!targetRect) return;
+      const imgData = getTileImageData(atlasCanvas, selectedTileId);
+      const pixels = new Uint8ClampedArray(targetRect.w * targetRect.h * 4);
+      for (let row = 0; row < targetRect.h; row++) {
+        for (let col = 0; col < targetRect.w; col++) {
+          const srcIdx = ((targetRect.y + row) * TILE_SIZE + (targetRect.x + col)) * 4;
+          const dstIdx = (row * targetRect.w + col) * 4;
+          pixels[dstIdx] = imgData.data[srcIdx];
+          pixels[dstIdx + 1] = imgData.data[srcIdx + 1];
+          pixels[dstIdx + 2] = imgData.data[srcIdx + 2];
+          pixels[dstIdx + 3] = imgData.data[srcIdx + 3];
+        }
+      }
+      setClipboard({
+        w: targetRect.w,
+        h: targetRect.h,
+        originX: targetRect.x,
+        originY: targetRect.y,
+        pixels,
+        sourceLabel: `${selectedEntry.label} #${activeFrameIndex + 1}`,
+      });
+    },
+    [activeFrameIndex, atlasCanvas, selectedEntry.label, selectedTileId, selection]
+  );
+
+  const handleSelectAll = () => {
+    if (floatingPaste) {
+      commitFloatingPaste('select');
+    } else {
+      setTool('select');
+    }
+    setSelection({ x: 0, y: 0, w: TILE_SIZE, h: TILE_SIZE });
   };
+
+  const handleSelectTool = (nextTool: PixelTool) => {
+    if (nextTool === 'paste') {
+      if (!clipboard) return;
+      if (!floatingPaste) {
+        startFloatingPaste();
+      } else {
+        setTool('paste');
+      }
+      return;
+    }
+    if (floatingPaste) {
+      commitFloatingPaste(nextTool);
+      return;
+    }
+    setTool(nextTool);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndo();
+      } else if (mod && e.key.toLowerCase() === 'c') {
+        if (selection) {
+          e.preventDefault();
+          handleCopySelection();
+        }
+      } else if (mod && e.key.toLowerCase() === 'v') {
+        if (clipboard && !floatingPaste) {
+          e.preventDefault();
+          startFloatingPaste();
+        }
+      } else if (floatingPaste && e.key === 'Enter') {
+        e.preventDefault();
+        commitFloatingPaste('pen');
+      } else if (floatingPaste && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        nudgeFloatingPaste(-1, 0);
+      } else if (floatingPaste && e.key === 'ArrowRight') {
+        e.preventDefault();
+        nudgeFloatingPaste(1, 0);
+      } else if (floatingPaste && e.key === 'ArrowUp') {
+        e.preventDefault();
+        nudgeFloatingPaste(0, -1);
+      } else if (floatingPaste && e.key === 'ArrowDown') {
+        e.preventDefault();
+        nudgeFloatingPaste(0, 1);
+      } else if (e.key === 'Escape') {
+        if (floatingPaste) {
+          cancelFloatingPaste('pen');
+        } else {
+          setSelection(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    cancelFloatingPaste,
+    clipboard,
+    commitFloatingPaste,
+    floatingPaste,
+    handleCopySelection,
+    handleUndo,
+    nudgeFloatingPaste,
+    selection,
+    startFloatingPaste,
+  ]);
 
   const applyPixelAt = (px: number, py: number, forceErase = false) => {
     if (px < 0 || px >= TILE_SIZE || py < 0 || py >= TILE_SIZE) return;
@@ -284,12 +655,17 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     commitTileChange(imgData);
   };
 
-  const getPixelCoord = (clientX: number, clientY: number) => {
+  const getPixelCoord = (clientX: number, clientY: number, clamp = false) => {
     const canvas = editorCanvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = Math.floor(((clientX - rect.left) / rect.width) * TILE_SIZE);
-    const y = Math.floor(((clientY - rect.top) / rect.height) * TILE_SIZE);
+    let x = Math.floor(((clientX - rect.left) / rect.width) * TILE_SIZE);
+    let y = Math.floor(((clientY - rect.top) / rect.height) * TILE_SIZE);
+    if (clamp) {
+      x = Math.max(0, Math.min(TILE_SIZE - 1, x));
+      y = Math.max(0, Math.min(TILE_SIZE - 1, y));
+      return { x, y };
+    }
     if (x < 0 || x >= TILE_SIZE || y < 0 || y >= TILE_SIZE) return null;
     return { x, y };
   };
@@ -299,6 +675,46 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     const coord = getPixelCoord(e.clientX, e.clientY);
     if (!coord) return;
     setCursorCoord(`X: ${coord.x}, Y: ${coord.y}`);
+
+    if (tool === 'select') {
+      selectAnchorRef.current = coord;
+      setSelection({ x: coord.x, y: coord.y, w: 1, h: 1 });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (tool === 'paste') {
+      if (!floatingPaste) {
+        if (!clipboard) return;
+        const pos = clampFloatingPos(
+          Math.round(coord.x - clipboard.w / 2),
+          Math.round(coord.y - clipboard.h / 2),
+          clipboard.w,
+          clipboard.h
+        );
+        setFloatingPaste({
+          x: pos.x,
+          y: pos.y,
+          w: clipboard.w,
+          h: clipboard.h,
+          pixels: clipboard.pixels,
+        });
+        pasteDragRef.current = {
+          startCoord: coord,
+          startPos: pos,
+          moved: false,
+        };
+      } else {
+        pasteDragRef.current = {
+          startCoord: coord,
+          startPos: { x: floatingPaste.x, y: floatingPaste.y },
+          moved: false,
+        };
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
     if (tool !== 'eyedropper') {
       pushUndoSnapshot();
     }
@@ -308,15 +724,74 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (selectAnchorRef.current) {
+      const coord = getPixelCoord(e.clientX, e.clientY, true);
+      if (!coord) return;
+      const anchor = selectAnchorRef.current;
+      const minX = Math.min(anchor.x, coord.x);
+      const minY = Math.min(anchor.y, coord.y);
+      const w = Math.abs(coord.x - anchor.x) + 1;
+      const h = Math.abs(coord.y - anchor.y) + 1;
+      setSelection({ x: minX, y: minY, w, h });
+      setCursorCoord(`X: ${coord.x}, Y: ${coord.y} (${w}×${h})`);
+      return;
+    }
+
+    if (pasteDragRef.current && floatingPaste) {
+      const coord = getPixelCoord(e.clientX, e.clientY, true);
+      if (!coord) return;
+      const drag = pasteDragRef.current;
+      const dx = coord.x - drag.startCoord.x;
+      const dy = coord.y - drag.startCoord.y;
+      if (dx !== 0 || dy !== 0) {
+        drag.moved = true;
+      }
+      const nextPos = clampFloatingPos(
+        drag.startPos.x + dx,
+        drag.startPos.y + dy,
+        floatingPaste.w,
+        floatingPaste.h
+      );
+      setFloatingPaste((prev) => (prev ? { ...prev, x: nextPos.x, y: nextPos.y } : null));
+      setCursorCoord(`貼付位置 X: ${nextPos.x}, Y: ${nextPos.y}`);
+      return;
+    }
+
     const coord = getPixelCoord(e.clientX, e.clientY);
     if (!coord) return;
     setCursorCoord(`X: ${coord.x}, Y: ${coord.y}`);
+
     if (!paintingRef.current) return;
     applyPixelAt(coord.x, coord.y, (e.buttons & 2) !== 0);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pasteDragRef.current && floatingPaste) {
+      const drag = pasteDragRef.current;
+      if (!drag.moved) {
+        const coord = getPixelCoord(e.clientX, e.clientY);
+        if (coord) {
+          const inside =
+            coord.x >= floatingPaste.x &&
+            coord.x < floatingPaste.x + floatingPaste.w &&
+            coord.y >= floatingPaste.y &&
+            coord.y < floatingPaste.y + floatingPaste.h;
+          if (!inside) {
+            const nextPos = clampFloatingPos(
+              Math.floor(coord.x - floatingPaste.w / 2),
+              Math.floor(coord.y - floatingPaste.h / 2),
+              floatingPaste.w,
+              floatingPaste.h
+            );
+            setFloatingPaste((prev) => (prev ? { ...prev, x: nextPos.x, y: nextPos.y } : null));
+            setCursorCoord(`貼付位置 X: ${nextPos.x}, Y: ${nextPos.y}`);
+          }
+        }
+      }
+      pasteDragRef.current = null;
+    }
     paintingRef.current = false;
+    selectAnchorRef.current = null;
   };
 
   const handleFlip = (axis: 'h' | 'v') => {
@@ -457,30 +932,69 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
 
       {/* Center Column: 24x24 Pixel Canvas */}
       <div className="bg-[#0F1420] border border-slate-800 rounded-xl p-4 flex flex-col items-center gap-3">
-        {/* Animation Frames Strip */}
-        <div className="w-full flex flex-wrap items-center gap-1.5">
-          {selectedEntry.frames.map((frame) => {
-            const active = frame.tileId === selectedTileId;
-            return (
-              <button
-                key={frame.tileId}
-                type="button"
-                onClick={() => handleSelectTile(frame.tileId)}
-                className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-sky-500/20 border-sky-400 text-white'
-                    : 'bg-[#090D16] border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <TilePreviewThumb
-                  atlasCanvas={atlasCanvas}
-                  atlasVersion={atlasVersion}
-                  tileId={frame.tileId}
-                />
-                <span>{frame.name}</span>
-              </button>
-            );
-          })}
+        {/* Animation Pattern Pager */}
+        <div className="w-full space-y-2">
+          <div className="w-full flex items-center justify-between gap-2 bg-[#090D16] border border-slate-800 rounded-lg p-1.5">
+            <button
+              type="button"
+              onClick={() => handleStepFrame(-1)}
+              disabled={selectedEntry.frames.length <= 1}
+              aria-label="前のパターン"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-700/80 bg-[#0F1420] text-slate-200 hover:border-sky-400 hover:text-white transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <TilePreviewThumb
+                atlasCanvas={atlasCanvas}
+                atlasVersion={atlasVersion}
+                tileId={activeFrame.tileId}
+              />
+              <div className="min-w-0 text-left">
+                <p className="text-xs font-medium text-white truncate">{activeFrame.name}</p>
+                <p className="text-[10px] font-mono-arcade text-sky-400">
+                  PATTERN {activeFrameIndex + 1} / {selectedEntry.frames.length}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleStepFrame(1)}
+              disabled={selectedEntry.frames.length <= 1}
+              aria-label="次のパターン"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-700/80 bg-[#0F1420] text-slate-200 hover:border-sky-400 hover:text-white transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {selectedEntry.frames.length > 1 && (
+            <div className="flex items-center justify-center gap-1 flex-wrap">
+              {selectedEntry.frames.map((frame, idx) => {
+                const active = idx === activeFrameIndex;
+                const edited = Boolean(overrides[frame.tileId]);
+                return (
+                  <button
+                    key={frame.tileId}
+                    type="button"
+                    onClick={() => handleSelectTile(frame.tileId)}
+                    title={frame.name}
+                    className={`min-w-7 h-7 px-2 rounded-md border text-[11px] font-mono-arcade transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-sky-500 border-sky-400 text-slate-950 font-bold'
+                        : edited
+                          ? 'bg-amber-500/10 border-amber-500/40 text-amber-200 hover:border-amber-400'
+                          : 'bg-[#090D16] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="w-full flex items-center justify-between text-xs font-mono-arcade text-slate-400">
@@ -505,13 +1019,82 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="w-full max-w-[360px] aspect-square rounded-lg border border-slate-700 pixelated-canvas cursor-crosshair touch-none"
+          className={`w-full max-w-[360px] aspect-square rounded-lg border border-slate-700 pixelated-canvas touch-none ${
+            floatingPaste ? 'cursor-move' : 'cursor-crosshair'
+          }`}
           style={{ touchAction: 'none' }}
         />
 
-        <p className="text-[11px] text-slate-400">
-          左ドラッグで描画 · 右クリックで消去 · 変更は即座にWebGLへ反映
-        </p>
+        {floatingPaste ? (
+          <div className="w-full max-w-[360px] rounded-lg border border-emerald-500/50 bg-emerald-950/30 p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-emerald-200 font-medium">
+                ドラッグまたは矢印で位置を合わせて確定
+              </span>
+              <span className="font-mono-arcade text-emerald-300">
+                X:{floatingPaste.x} Y:{floatingPaste.y}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="左へ1ピクセル移動"
+                  onClick={() => nudgeFloatingPaste(-1, 0)}
+                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-slate-700 bg-[#090D16] text-slate-200 hover:border-emerald-400 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="上へ1ピクセル移動"
+                  onClick={() => nudgeFloatingPaste(0, -1)}
+                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-slate-700 bg-[#090D16] text-slate-200 hover:border-emerald-400 cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="下へ1ピクセル移動"
+                  onClick={() => nudgeFloatingPaste(0, 1)}
+                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-slate-700 bg-[#090D16] text-slate-200 hover:border-emerald-400 cursor-pointer"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="右へ1ピクセル移動"
+                  onClick={() => nudgeFloatingPaste(1, 0)}
+                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-slate-700 bg-[#090D16] text-slate-200 hover:border-emerald-400 cursor-pointer"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => cancelFloatingPaste('pen')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-700 bg-[#090D16] hover:border-slate-500 text-xs text-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>中止</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => commitFloatingPaste('pen')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>貼付を確定</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-400">
+            左ドラッグで描画/範囲選択 · 右クリックで消去 · 変更は即座にWebGLへ反映
+          </p>
+        )}
       </div>
 
       {/* Right Column: Drawing Tools, Arcade Palette & Actions */}
@@ -529,29 +1112,141 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
         </div>
 
         {/* Tools */}
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-3 gap-2">
           {(
             [
-              { id: 'pen', label: 'ペン', Icon: Pencil },
-              { id: 'erase', label: '消去', Icon: Eraser },
-              { id: 'fill', label: '塗潰', Icon: PaintBucket },
-              { id: 'eyedropper', label: 'スポイト', Icon: Pipette },
+              { id: 'pen', label: 'ペン', Icon: Pencil, disabled: false },
+              { id: 'erase', label: '消去', Icon: Eraser, disabled: false },
+              { id: 'fill', label: '塗潰', Icon: PaintBucket, disabled: false },
+              { id: 'eyedropper', label: 'スポイト', Icon: Pipette, disabled: false },
+              { id: 'select', label: '矩形選択', Icon: SquareDashed, disabled: false },
+              { id: 'paste', label: '貼付配置', Icon: ClipboardPaste, disabled: !clipboard },
             ] as const
-          ).map(({ id, label, Icon }) => (
+          ).map(({ id, label, Icon, disabled }) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTool(id)}
-              className={`flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-lg border text-xs transition-colors cursor-pointer ${
-                tool === id
-                  ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                  : 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-600'
+              disabled={disabled}
+              onClick={() => handleSelectTool(id)}
+              className={`flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-lg border text-xs transition-colors ${
+                disabled
+                  ? 'bg-[#090D16] border-slate-800/70 text-slate-600 cursor-not-allowed'
+                  : tool === id
+                    ? id === 'paste'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 cursor-pointer'
+                      : 'bg-sky-500/20 border-sky-400 text-sky-200 cursor-pointer'
+                    : 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-600 cursor-pointer'
               }`}
             >
               <Icon className="w-4 h-4" />
               <span>{label}</span>
             </button>
           ))}
+        </div>
+
+        {/* Rectangular Copy & Cross-Pattern Paste */}
+        <div className="rounded-lg border border-slate-800 bg-[#090D16] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-300">矩形コピー / ペースト</span>
+            <span className="text-[11px] font-mono-arcade text-slate-400">
+              {selection
+                ? `選択 ${selection.w}×${selection.h} (${selection.x},${selection.y})`
+                : '範囲未選択'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleCopySelection()}
+              disabled={!selection}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 hover:bg-sky-500/25 text-xs text-sky-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>選択コピー</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSelectAll}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-700 bg-[#0F1420] hover:border-slate-500 text-xs text-slate-200 cursor-pointer"
+            >
+              <SquareDashed className="w-3.5 h-3.5" />
+              <span>全選択</span>
+            </button>
+
+            {selection && (
+              <button
+                type="button"
+                onClick={() => setSelection(null)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-700 bg-[#0F1420] hover:border-slate-500 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>解除</span>
+              </button>
+            )}
+          </div>
+
+          {clipboard ? (
+            <div className="border-t border-slate-800/80 pt-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-emerald-300 truncate">
+                  コピー済: {clipboard.w}×{clipboard.h} ({clipboard.sourceLabel})
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handlePasteSameOrigin}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs text-emerald-200 cursor-pointer"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>
+                    同座標へ貼付 ({clipboard.originX},{clipboard.originY})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    floatingPaste ? commitFloatingPaste('pen') : startFloatingPaste()
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs transition-colors cursor-pointer ${
+                    floatingPaste
+                      ? 'border-emerald-400 bg-emerald-500 text-slate-950 font-bold'
+                      : 'border-slate-700 bg-[#0F1420] hover:border-emerald-400/70 text-slate-200'
+                  }`}
+                >
+                  {floatingPaste ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>貼付を確定</span>
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardPaste className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>位置を動かして貼付</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skipTransparentPaste}
+                  onChange={(e) => setSkipTransparentPaste(e.target.checked)}
+                  className="accent-emerald-400 cursor-pointer"
+                />
+                <span>透過ピクセルは上書きしない（重ね貼り）</span>
+              </label>
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              「矩形選択」で範囲をドラッグしてコピー後、別パターンや別スプライトへ切り替えて貼付できます。
+            </p>
+          )}
         </div>
 
         {/* Transform & Undo */}

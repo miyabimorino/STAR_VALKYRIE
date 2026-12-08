@@ -8,11 +8,10 @@ export const SPRITES = {
   PLAYER_LEFT: 2,
   PLAYER_RIGHT: 3,
 
-  // Player Twin-Wing Powered (24x24, 4 animation patterns)
-  PLAYER_PWR_IDLE_0: 4,
-  PLAYER_PWR_IDLE_1: 5,
-  PLAYER_PWR_LEFT: 6,
-  PLAYER_PWR_RIGHT: 7,
+  // Twin Power-Up Unit (24x24, 3 animation patterns)
+  PLAYER_PWR_0: 88,
+  PLAYER_PWR_1: 89,
+  PLAYER_PWR_2: 90,
 
   // Purser / Power-Up Ship (24x24, 4 animation patterns)
   PURSER_0: 8,
@@ -124,6 +123,7 @@ const PALETTE: Record<string, string> = {
   'c': '#0284C7', // Deep cyan
   'R': '#EF4444', // Arcade crimson
   'r': '#991B1B', // Dark crimson
+  'm': '#5C1111', // Deep maroon shadow
   'O': '#F97316', // Thruster orange
   'Y': '#FACC15', // Gold / yellow core
   'G': '#22C55E', // Emerald bonus
@@ -361,95 +361,65 @@ export function createSpriteAtlasCanvas(): HTMLCanvasElement {
   drawPattern(ctx, SPRITES.PLAYER_RIGHT, mirrorRows(playerLeftRows));
 
   // =========================================================
-  // 2. PLAYER POWERED TWIN-WING FIGHTER (24x24, 4 patterns)
+  // 2. TWIN POWER-UP UNIT (24x24, 3 rotation patterns)
   // =========================================================
-  const playerPwrBase = [
-    '..C..................C..',
-    '..W........WW........W..',
-    '.YCY.......WW.......YCY.',
-    '.WYW......WCCW......WYW.',
-    '.WCW.....WSWWSW.....WCW.',
-    'WYCYW....WSSSWW....WYCYW',
-    'WSWSW...WSWWWWSS...WSWSW',
-    'WRSWW...WCRSSRCW...WWSRW',
-    'WWSWW..WWCRCCRCWW..WWSWW',
-    'WWSSW.WWSSWWWWSSWW.WSSWW',
-    'WWSSWWWSSSWWWWSSSWWWSSWW',
-    'WRSBSWSSSWWWWWSSSWWSBSRW',
-    'WRSBBSBSWWWWWWWWBSBBBSRW',
-    'WW.BBSSSWWWYYWWWSSSB..WW',
-    '...BBSSSWWWYYWWWSSSB....',
-    '....SSSSWWWWWWWWSSSS....',
-    '....SSSSSSBBBBSSSSSS....',
-    '....YSBBSSDDDDSSBBSY....',
-    '....YSB...DDDD...BSY....',
-    '.....SD..........DS.....',
-  ];
-
-  drawPattern(ctx, SPRITES.PLAYER_PWR_IDLE_0, [
-    ...playerPwrBase,
-    '......OOO......OOO......',
-    '.......YY......YY.......',
-    '........W......W........',
+  const twinFrame0 = [
     '........................',
-  ]);
-
-  drawPattern(ctx, SPRITES.PLAYER_PWR_IDLE_1, [
-    '...........WW...........',
-    '..W........WW........W..',
-    '.CYC......WCCW......CYC.',
-    '.WCW......WCCW......WCW.',
-    '.YCY.....WSWWSW.....YCY.',
-    'WCWCW....WSSSWW....WCWCW',
-    'WSWSW...WSWWWWSS...WSWSW',
-    'WRSWW...WCRSSRCW...WWSRW',
-    'WWSWW..WWCRCCRCWW..WWSWW',
-    'WWSSW.WWSSWWWWSSWW.WSSWW',
-    'WWSSWWWSSSWWWWSSSWWWSSWW',
-    'WRSBSWSSSWWWWWSSSWWSBSRW',
-    'WRSBBSBSWWWWWWWWBSBBBSRW',
-    'WW.BBSSSWWWCCWWWSSSB..WW',
-    '...BBSSSWWWCCWWWSSSB....',
-    '....SSSSWWWWWWWWSSSS....',
-    '....SSSSSSBBBBSSSSSS....',
-    '....CSBBSSDDDDSSBBSC....',
-    '....CSB...DDDD...BSC....',
-    '.....SD..........DS.....',
-    '......CCC......CCC......',
-    '......WWW......WWW......',
-    '.......CC......CC.......',
+    '..NNN..............NNN..',
+    '.NWSSN............NWSSN.',
+    '.NWSBN...NNNNNN...NWSBN.',
+    '.NBBBN..NOOORRrN..NBBBN.',
+    '.NWSBN.NOOWWORRRN.NWSBN.',
+    '.NWSBN.NOOWOORRRN.NWSBN.',
+    '.NWSBN.NORRRRRRRN.NWSBN.',
+    '.NWSBN.NRRRRRRRrN.NWSBN.',
+    '.NWSBN.NRRRRRRRrN.NWSBN.',
+    '.NWSBNNNNNNNNNNNNNNWSBN.',
+    '.NWSNWWWWWWWWWWWWWWWSBN.',
+    '.NWSNSSSSSSSSSSSSSSBSBN.',
+    '.NWSNBBBBBBBBBBBBBBDSBN.',
+    '.NWSBNNNNNNNNNNNNNNWSBN.',
+    '.NWSBN.NRRRRRRrrN.NWSBN.',
+    '.NWSBN.NRRRRRRrrN.NWSBN.',
+    '.NBBBN..NRRRRRrN..NBBBN.',
+    '.NWSBN..NrrrrrrN..NWSBN.',
+    '.NWSSN...NrrrrN...NWSSN.',
+    '..NNN.....NNNN.....NNN..',
     '........................',
-  ]);
-
-  const playerPwrLeftRows = [
-    '................C.......',
-    '.........WW.....W.......',
-    '....C....WW....YCY......',
-    '....W...WCCW...WYW......',
-    '...YCY..WCCW...WCW......',
-    '...WYW..WSSWS.WYCYW.....',
-    '...WCW.SSSWWWSBSWSW.....',
-    '..WYCYWSBWWWWSSBWSRW....',
-    '..WSWSWcCRSSWWSBWSWW....',
-    '..WSBSWcCCRCWSSBWSSW....',
-    '..WSBSWSBSWWWWSSBSSW....',
-    '..WRBBSBSWWWWSSBSSRW....',
-    '..WRBBSBSWWYYWWSSBRW....',
-    '..WSBBSBSWWYYWWWSSWW....',
-    '..W.BBSSSWWYYWWWSSW.....',
-    '....BBSSSWWWWWWWSS......',
-    '....YSSSWBBBBBBBSY......',
-    '....YSBBSDDDDDDBSY......',
-    '.....SSBS.DDDD.SS.......',
-    '......SD........DS......',
-    '.......OOO...OOO........',
-    '........YY...YY.........',
-    '.........W....W.........',
+    '........................',
     '........................',
   ];
 
-  drawPattern(ctx, SPRITES.PLAYER_PWR_LEFT, playerPwrLeftRows);
-  drawPattern(ctx, SPRITES.PLAYER_PWR_RIGHT, mirrorRows(playerPwrLeftRows));
+  const twinFrame1 = [
+    '........................',
+    '...NNN..................',
+    '..NWSSN.........NNN.....',
+    '..NWSBN..NNNNN..NWSSN...',
+    '..NBBBN.NOOORrN.NWSBN...',
+    '..NWSBNNOOWWORR.NBBBN...',
+    '..NWSBNNOOWOORR.NWSBN...',
+    '..NWSBNNORRRRRR.NWSBN...',
+    '..NWSBNNRRRRRrr.NWSBN...',
+    '..NWNNNNNRRRrrr.NWSBN...',
+    '..NWSWWWWWWWNNr.NWSBN...',
+    '..NWSBSSSSSWWWWNWSBBN...',
+    '..NWSBNBBBBSSSSWSSBBN...',
+    '..NBBBN.NNNBBBBSSBSBN...',
+    '..NWSBN..NRNNNNBBBBSN...',
+    '..NWSBN..NRRRrr.NWSBN...',
+    '..NWSSN..NRRRrr.NWSBN...',
+    '...NNN....NRRrr.NBBBN...',
+    '...........NrrN.NWSBN...',
+    '............NNNNNWSSN...',
+    '.................NNN....',
+    '........................',
+    '........................',
+    '........................',
+  ];
+
+  drawPattern(ctx, SPRITES.PLAYER_PWR_0, twinFrame0);
+  drawPattern(ctx, SPRITES.PLAYER_PWR_1, twinFrame1);
+  drawPattern(ctx, SPRITES.PLAYER_PWR_2, mirrorRows(twinFrame1));
 
   // =========================================================
   // 3. PURSER POWER-UP MODULE (24x24, 4 animation patterns)
@@ -1054,13 +1024,12 @@ export const SPRITE_CATALOG: SpriteCatalogEntry[] = [
   },
   {
     id: 'player_powered',
-    label: '自機 (ツイン強化)',
+    label: 'ツイン強化 (3パターン)',
     category: 'player',
     frames: [
-      { tileId: SPRITES.PLAYER_PWR_IDLE_0, name: '強化 A' },
-      { tileId: SPRITES.PLAYER_PWR_IDLE_1, name: '強化 B' },
-      { tileId: SPRITES.PLAYER_PWR_LEFT, name: '強化 左' },
-      { tileId: SPRITES.PLAYER_PWR_RIGHT, name: '強化 右' },
+      { tileId: SPRITES.PLAYER_PWR_0, name: 'パターン 1 (待機/縦)' },
+      { tileId: SPRITES.PLAYER_PWR_1, name: 'パターン 2 (左移動)' },
+      { tileId: SPRITES.PLAYER_PWR_2, name: 'パターン 3 (右移動)' },
     ],
   },
   {

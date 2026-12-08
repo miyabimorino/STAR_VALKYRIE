@@ -134,6 +134,8 @@ export class StarValkyrieGame {
   private playerY = LOGICAL_HEIGHT - 44;
   private playerBank: -1 | 0 | 1 = 0;
   private bankHoldTimer = 0;
+  private twinBank: -1 | 0 | 1 = 0;
+  private twinBankHoldTimer = 0;
   private poweredUp = false;
   private twinAngle = -Math.PI / 2;
   private invulnTimer = 0;
@@ -261,6 +263,10 @@ export class StarValkyrieGame {
 
     this.playerX = (LOGICAL_WIDTH - TILE_SIZE) / 2;
     this.playerY = LOGICAL_HEIGHT - 44;
+    this.playerBank = 0;
+    this.bankHoldTimer = 0;
+    this.twinBank = 0;
+    this.twinBankHoldTimer = 0;
     this.poweredUp = false;
     this.invulnTimer = 2.0;
     this.respawnTimer = 0;
@@ -473,6 +479,8 @@ export class StarValkyrieGame {
     this.globalTime += dt;
 
     if (this.mode === 'TITLE') {
+      input.touchDeltaX = 0;
+      input.touchDeltaY = 0;
       // Attract mode: smooth background continent & star scroll
       this.scrollY += 38 * dt;
       this.updateStars(dt, 0.75);
@@ -481,10 +489,14 @@ export class StarValkyrieGame {
     }
 
     if (this.mode === 'PAUSED') {
+      input.touchDeltaX = 0;
+      input.touchDeltaY = 0;
       return;
     }
 
     if (this.mode === 'GAME_OVER') {
+      input.touchDeltaX = 0;
+      input.touchDeltaY = 0;
       this.scrollY += 20 * dt;
       this.updateStars(dt, 0.4);
       this.updateExplosions(dt);
@@ -547,6 +559,8 @@ export class StarValkyrieGame {
         this.playerY = LOGICAL_HEIGHT - 44;
         this.playerBank = 0;
         this.bankHoldTimer = 0;
+        this.twinBank = 0;
+        this.twinBankHoldTimer = 0;
         this.invulnTimer = 2.4;
       }
       return;
@@ -570,32 +584,13 @@ export class StarValkyrieGame {
     this.playerX += dx * moveSpeed * dt + input.touchDeltaX;
     this.playerY += dy * moveSpeed * dt + input.touchDeltaY;
 
-    // PC Mouse tracking: smoothly follow cursor position inside 240x320 arena
-    if (input.pointerTargetX !== null && input.pointerTargetY !== null) {
-      const diffX = input.pointerTargetX - this.playerX;
-      const diffY = input.pointerTargetY - this.playerY;
-      const dist = Math.hypot(diffX, diffY);
-      const maxFollowStep = 1080 * dt;
-      if (dist <= maxFollowStep || dist < 0.01) {
-        this.playerX = input.pointerTargetX;
-        this.playerY = input.pointerTargetY;
-      } else {
-        const ratio = maxFollowStep / dist;
-        this.playerX += diffX * ratio;
-        this.playerY += diffY * ratio;
-      }
-    }
-
     const minPlayerY = this.poweredUp ? 42 : 20;
     this.playerX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, this.playerX));
     this.playerY = Math.max(minPlayerY, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, this.playerY));
 
-    if (this.poweredUp) {
-      this.twinAngle = (this.twinAngle + Math.PI * 1.15 * dt) % (Math.PI * 2);
-    }
+    const frameDeltaX = this.playerX - prevX;
 
     // Banking sprite animation state with short hold timer to prevent flicker between pointer frames
-    const frameDeltaX = this.playerX - prevX;
     if (frameDeltaX < -0.35 || dx < -0.1) {
       this.playerBank = -1;
       this.bankHoldTimer = 0.085;
@@ -609,6 +604,27 @@ export class StarValkyrieGame {
       }
     } else {
       this.playerBank = 0;
+    }
+
+    // Twin banking state: takes longer to return to center (Pattern 1) after left/right movement
+    const twinHoldDuration = 0.45;
+    if (frameDeltaX < -0.35 || dx < -0.1) {
+      this.twinBank = -1;
+      this.twinBankHoldTimer = twinHoldDuration;
+    } else if (frameDeltaX > 0.35 || dx > 0.1) {
+      this.twinBank = 1;
+      this.twinBankHoldTimer = twinHoldDuration;
+    } else if (this.twinBankHoldTimer > 0) {
+      this.twinBankHoldTimer = Math.max(0, this.twinBankHoldTimer - dt);
+      if (this.twinBankHoldTimer === 0) {
+        this.twinBank = 0;
+      }
+    } else {
+      this.twinBank = 0;
+    }
+
+    if (this.poweredUp) {
+      this.twinAngle = (this.twinAngle + Math.PI * 1.15 * dt) % (Math.PI * 2);
     }
 
     // Firing (Auto-Fire toggle, PC mouse click, or active smartphone touch swipe)
@@ -1243,6 +1259,8 @@ export class StarValkyrieGame {
         this.pursers.splice(i, 1);
         if (!this.poweredUp) {
           this.twinAngle = -Math.PI / 2;
+          this.twinBank = this.playerBank;
+          this.twinBankHoldTimer = this.playerBank !== 0 ? 0.45 : 0;
         }
         this.poweredUp = true;
         this.addScore(2000);
@@ -1451,19 +1469,10 @@ export class StarValkyrieGame {
 
         if (this.poweredUp) {
           const twin = this.getTwinPosition();
-          const orbitVelX = -Math.sin(this.twinAngle);
-          const twinBank =
-            this.playerBank !== 0
-              ? this.playerBank
-              : orbitVelX < -0.45
-                ? -1
-                : orbitVelX > 0.45
-                  ? 1
-                  : 0;
           let twinTile: number;
-          if (twinBank < 0) twinTile = SPRITES.PLAYER_PWR_LEFT;
-          else if (twinBank > 0) twinTile = SPRITES.PLAYER_PWR_RIGHT;
-          else twinTile = SPRITES.PLAYER_PWR_IDLE_0 + thrusterFrame;
+          if (this.twinBank < 0) twinTile = SPRITES.PLAYER_PWR_1;
+          else if (this.twinBank > 0) twinTile = SPRITES.PLAYER_PWR_2;
+          else twinTile = SPRITES.PLAYER_PWR_0;
           e.drawSprite(twinTile, twin.x, twin.y);
         }
 

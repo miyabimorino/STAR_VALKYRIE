@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated player profile document anchoring user-owned sprite and stage subcollections.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Display label for the creator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "SpriteOverride": {
+      "title": "SpriteOverride",
+      "description": "Custom 24x24 PNG sprite tile override owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tileId": {
+          "type": "integer",
+          "description": "Atlas tile ID (0..254)."
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 16384,
+          "pattern": "^data:image/png;base64,[A-Za-z0-9+/=]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "tileId", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "CustomStage": {
+      "title": "CustomStage",
+      "description": "User-edited vertical scrolling stage layout (terrain grid, ground targets, enemy spawns).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "totalRows": {
+          "type": "integer"
+        },
+        "tiles": {
+          "type": "array",
+          "description": "Flattened 1D array of terrain tile IDs (totalRows * 10)."
+        },
+        "groundTargets": {
+          "type": "array",
+          "description": "List of placed ground target descriptors."
+        },
+        "enemySpawns": {
+          "type": "array",
+          "description": "List of enemy spawn descriptors."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "enabled",
+        "totalRows",
+        "tiles",
+        "groundTargets",
+        "enemySpawns",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Per-user root document."
+    },
+    "/users/{userId}/sprites/{spriteId}": {
+      "schema": { "$ref": "#/entities/SpriteOverride" },
+      "description": "Per-tile 24x24 PNG sprite overrides."
+    },
+    "/users/{userId}/stages/{stageId}": {
+      "schema": { "$ref": "#/entities/CustomStage" },
+      "description": "User-edited custom stage layouts."
+    }
+  }
+}

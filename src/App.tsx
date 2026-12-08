@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
+import {
+  Cloud,
+  CloudOff,
+  LogOut,
   Pause,
   Play,
   RotateCcw,
@@ -16,6 +27,16 @@ import {
 } from './engine/WebGLSpriteEngine';
 import { StarValkyrieGame } from './game/StarValkyrieGame';
 import { soundEngine } from './game/sound';
+import { auth, googleProvider } from './firebase';
+import {
+  deleteAllCloudSprites,
+  deleteCloudSprite,
+  ensureUserAccount,
+  loadCloudSprites,
+  loadCloudStage,
+  saveCloudSprite,
+  saveCloudStage,
+} from './game/cloudStorage';
 import {
   applySpriteOverridesToAtlas,
   createSpriteAtlasCanvas,
@@ -67,11 +88,10 @@ export default function App() {
     touchDeltaX: 0,
     touchDeltaY: 0,
     touchActive: false,
-    pointerTargetX: null,
-    pointerTargetY: null,
     pointerDown: false,
   });
 
+  const mouseLastPosRef = useRef<{ x: number; y: number } | null>(null);
   const dragPointerRef = useRef<{
     id: number | null;
     lastX: number;
@@ -89,6 +109,92 @@ export default function App() {
     loadSpriteOverrides()
   );
   const [atlasVersion, setAtlasVersion] = useState(0);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
+  const userRef = useRef<User | null>(null);
+  const atlasBuildSeqRef = useRef(0);
+  const spriteSaveTimersRef = useRef<Map<number, number>>(new Map());
+  const pendingSpritesRef = useRef<Map<number, string>>(new Map());
+  const stageSaveTimerRef = useRef<number | null>(null);
+  const pendingStageRef = useRef<CustomStageData | null>(null);
+
+  const formatCloudError = useCallback((err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Quota exceeded')) {
+      return '本日の Firestore 無料枠上限に達しました（明日リセットされます）。現在はローカル保存で動作中です。';
+    }
+    if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+      return 'クラウドデータの読み書き権限エラーが発生しました。再ログインをお試しください。';
+    }
+    if (msg.includes('offline') || msg.includes('unavailable')) {
+      return 'オフラインのためクラウドと同期できません（ローカル保存は維持されています）。';
+    }
+    return 'クラウドとの同期に失敗しました（ローカル保存は維持されています）。';
+  }, []);
+
+  const rebuildAtlasWithOverrides = useCallback(async (overrides: SpriteOverridesMap) => {
+    const atlasCanvas = atlasCanvasRef.current;
+    if (!atlasCanvas) return;
+
+    const seq = ++atlasBuildSeqRef.current;
+    const tempCanvas = createSpriteAtlasCanvas();
+    if (Object.keys(overrides).length > 0) {
+      await applySpriteOverridesToAtlas(tempCanvas, overrides);
+    }
+    if (seq !== atlasBuildSeqRef.current) return;
+
+    const ctx = atlasCanvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, atlasCanvas.width, atlasCanvas.height);
+      ctx.drawImage(tempCanvas, 0, 0);
+    }
+    if (engineRef.current) {
+      engineRef.current.updateAtlasTexture(atlasCanvas);
+    }
+    setAtlasVersion((v) => v + 1);
+  }, []);
+
+  const flushPendingCloudSaves = useCallback(async () => {
+    const currentUser = userRef.current;
+    if (!currentUser) return;
+
+    const tasks: Promise<void>[] = [];
+    spriteSaveTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    spriteSaveTimersRef.current.clear();
+
+    if (pendingSpritesRef.current.size > 0) {
+      const entries = Array.from(pendingSpritesRef.current.entries());
+      pendingSpritesRef.current.clear();
+      for (const [tileId, dataUrl] of entries) {
+        tasks.push(saveCloudSprite(currentUser.uid, tileId, dataUrl));
+      }
+    }
+
+    if (stageSaveTimerRef.current !== null) {
+      window.clearTimeout(stageSaveTimerRef.current);
+      stageSaveTimerRef.current = null;
+    }
+    if (pendingStageRef.current) {
+      const stageToSave = pendingStageRef.current;
+      pendingStageRef.current = null;
+      tasks.push(saveCloudStage(currentUser.uid, stageToSave));
+    }
+
+    if (tasks.length === 0) return;
+    setCloudStatus('syncing');
+    try {
+      await Promise.all(tasks);
+      setCloudStatus('synced');
+      setCloudError(null);
+    } catch (err) {
+      setCloudStatus('error');
+      setCloudError(formatCloudError(err));
+    }
+  }, [formatCloudError]);
 
   const handleToggleAutoFire = useCallback(() => {
     setAutoFire((prev) => {
@@ -108,12 +214,11 @@ export default function App() {
   }, []);
 
   const clearTransientPointerInput = useCallback(() => {
-    inputRef.current.pointerTargetX = null;
-    inputRef.current.pointerTargetY = null;
     inputRef.current.pointerDown = false;
     inputRef.current.touchActive = false;
     inputRef.current.touchDeltaX = 0;
     inputRef.current.touchDeltaY = 0;
+    mouseLastPosRef.current = null;
     dragPointerRef.current.id = null;
   }, []);
 
@@ -133,36 +238,114 @@ export default function App() {
     gameRef.current?.resetHighScore();
   }, []);
 
-  const handleChangeStage = useCallback((nextStage: CustomStageData) => {
-    setCustomStage(nextStage);
-    saveCustomStage(nextStage);
-    gameRef.current?.setCustomStage(nextStage);
-  }, []);
+  const handleChangeStage = useCallback(
+    (nextStage: CustomStageData) => {
+      setCustomStage(nextStage);
+      saveCustomStage(nextStage);
+      gameRef.current?.setCustomStage(nextStage);
 
-  const handleUpdateSprite = useCallback((tileId: number, dataUrl: string) => {
-    setSpriteOverrides((prev) => {
-      const next = { ...prev, [tileId]: dataUrl };
-      saveSpriteOverrides(next);
-      return next;
-    });
-    if (atlasCanvasRef.current && engineRef.current) {
-      engineRef.current.updateAtlasTexture(atlasCanvasRef.current);
-    }
-    setAtlasVersion((v) => v + 1);
-  }, []);
+      const currentUser = userRef.current;
+      if (!currentUser) return;
 
-  const handleResetSprite = useCallback((tileId: number) => {
-    setSpriteOverrides((prev) => {
-      const next = { ...prev };
-      delete next[tileId];
-      saveSpriteOverrides(next);
-      return next;
-    });
-    if (atlasCanvasRef.current && engineRef.current) {
-      engineRef.current.updateAtlasTexture(atlasCanvasRef.current);
-    }
-    setAtlasVersion((v) => v + 1);
-  }, []);
+      pendingStageRef.current = nextStage;
+      if (stageSaveTimerRef.current !== null) {
+        window.clearTimeout(stageSaveTimerRef.current);
+      }
+      setCloudStatus('syncing');
+      stageSaveTimerRef.current = window.setTimeout(async () => {
+        stageSaveTimerRef.current = null;
+        const stageToSave = pendingStageRef.current;
+        pendingStageRef.current = null;
+        if (!stageToSave || !userRef.current) return;
+        try {
+          await saveCloudStage(userRef.current.uid, stageToSave);
+          setCloudStatus('synced');
+          setCloudError(null);
+        } catch (err) {
+          setCloudStatus('error');
+          setCloudError(formatCloudError(err));
+        }
+      }, 600);
+    },
+    [formatCloudError]
+  );
+
+  const handleUpdateSprite = useCallback(
+    (tileId: number, dataUrl: string) => {
+      setSpriteOverrides((prev) => {
+        const next = { ...prev, [tileId]: dataUrl };
+        saveSpriteOverrides(next);
+        return next;
+      });
+      if (atlasCanvasRef.current && engineRef.current) {
+        engineRef.current.updateAtlasTexture(atlasCanvasRef.current);
+      }
+      setAtlasVersion((v) => v + 1);
+
+      const currentUser = userRef.current;
+      if (!currentUser) return;
+
+      pendingSpritesRef.current.set(tileId, dataUrl);
+      const existingTimer = spriteSaveTimersRef.current.get(tileId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      setCloudStatus('syncing');
+      const timerId = window.setTimeout(async () => {
+        spriteSaveTimersRef.current.delete(tileId);
+        const latestDataUrl = pendingSpritesRef.current.get(tileId);
+        pendingSpritesRef.current.delete(tileId);
+        if (!latestDataUrl || !userRef.current) return;
+        try {
+          await saveCloudSprite(userRef.current.uid, tileId, latestDataUrl);
+          setCloudStatus('synced');
+          setCloudError(null);
+        } catch (err) {
+          setCloudStatus('error');
+          setCloudError(formatCloudError(err));
+        }
+      }, 450);
+      spriteSaveTimersRef.current.set(tileId, timerId);
+    },
+    [formatCloudError]
+  );
+
+  const handleResetSprite = useCallback(
+    (tileId: number) => {
+      setSpriteOverrides((prev) => {
+        const next = { ...prev };
+        delete next[tileId];
+        saveSpriteOverrides(next);
+        return next;
+      });
+      if (atlasCanvasRef.current && engineRef.current) {
+        engineRef.current.updateAtlasTexture(atlasCanvasRef.current);
+      }
+      setAtlasVersion((v) => v + 1);
+
+      const currentUser = userRef.current;
+      if (!currentUser) return;
+
+      const existingTimer = spriteSaveTimersRef.current.get(tileId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        spriteSaveTimersRef.current.delete(tileId);
+      }
+      pendingSpritesRef.current.delete(tileId);
+
+      setCloudStatus('syncing');
+      deleteCloudSprite(currentUser.uid, tileId)
+        .then(() => {
+          setCloudStatus('synced');
+          setCloudError(null);
+        })
+        .catch((err) => {
+          setCloudStatus('error');
+          setCloudError(formatCloudError(err));
+        });
+    },
+    [formatCloudError]
+  );
 
   const handleResetAllSprites = useCallback(() => {
     const fresh = createSpriteAtlasCanvas();
@@ -175,7 +358,25 @@ export default function App() {
     setSpriteOverrides({});
     saveSpriteOverrides({});
     setAtlasVersion((v) => v + 1);
-  }, []);
+
+    const currentUser = userRef.current;
+    if (!currentUser) return;
+
+    spriteSaveTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    spriteSaveTimersRef.current.clear();
+    pendingSpritesRef.current.clear();
+
+    setCloudStatus('syncing');
+    deleteAllCloudSprites(currentUser.uid)
+      .then(() => {
+        setCloudStatus('synced');
+        setCloudError(null);
+      })
+      .catch((err) => {
+        setCloudStatus('error');
+        setCloudError(formatCloudError(err));
+      });
+  }, [formatCloudError]);
 
   const handleSwitchWorkspace = useCallback(
     (target: 'play' | 'editor') => {
@@ -186,21 +387,190 @@ export default function App() {
         }
         setWorkspaceMode('editor');
       } else {
+        void flushPendingCloudSaves();
         setWorkspaceMode('play');
       }
     },
-    [clearTransientPointerInput]
+    [clearTransientPointerInput, flushPendingCloudSaves]
   );
 
   const handleTestPlayCustomStage = useCallback(() => {
     soundEngine.unlock();
     const enabledStage = { ...customStage, enabled: true };
-    setCustomStage(enabledStage);
-    saveCustomStage(enabledStage);
-    gameRef.current?.setCustomStage(enabledStage);
+    handleChangeStage(enabledStage);
+    void flushPendingCloudSaves();
     setWorkspaceMode('play');
     gameRef.current?.startNewGame();
-  }, [customStage]);
+  }, [customStage, flushPendingCloudSaves, handleChangeStage]);
+
+  const syncFromCloudForUser = useCallback(
+    async (targetUser: User, isCancelled?: () => boolean) => {
+      setCloudStatus('syncing');
+      setCloudError(null);
+      try {
+        await ensureUserAccount(targetUser);
+        if (isCancelled?.()) return;
+
+        const [spritesResult, stageResult] = await Promise.allSettled([
+          loadCloudSprites(targetUser.uid),
+          loadCloudStage(targetUser.uid),
+        ]);
+        if (isCancelled?.()) return;
+
+        let firstError: unknown = null;
+
+        if (spritesResult.status === 'fulfilled') {
+          const cloudSprites = spritesResult.value;
+          const cloudSpriteKeys = Object.keys(cloudSprites);
+          if (cloudSpriteKeys.length > 0) {
+            setSpriteOverrides(cloudSprites);
+            saveSpriteOverrides(cloudSprites);
+            await rebuildAtlasWithOverrides(cloudSprites);
+          } else {
+            const localSprites = loadSpriteOverrides();
+            const localEntries = Object.entries(localSprites);
+            if (localEntries.length > 0) {
+              await Promise.all(
+                localEntries.map(([id, url]) => saveCloudSprite(targetUser.uid, Number(id), url))
+              );
+            }
+          }
+        } else {
+          firstError = spritesResult.reason;
+        }
+
+        if (isCancelled?.()) return;
+
+        if (stageResult.status === 'fulfilled') {
+          const cloudStage = stageResult.value;
+          if (cloudStage) {
+            setCustomStage(cloudStage);
+            saveCustomStage(cloudStage);
+            gameRef.current?.setCustomStage(cloudStage);
+          } else {
+            const localStage = loadCustomStage();
+            if (
+              localStage.enabled ||
+              localStage.enemySpawns.length > 0 ||
+              localStage.groundTargets.length > 0
+            ) {
+              await saveCloudStage(targetUser.uid, localStage);
+            }
+          }
+        } else if (!firstError) {
+          firstError = stageResult.reason;
+        }
+
+        if (isCancelled?.()) return;
+
+        if (firstError) {
+          console.error('Cloud sync partial error:', firstError);
+          setCloudStatus('error');
+          setCloudError(formatCloudError(firstError));
+        } else {
+          setCloudStatus('synced');
+        }
+      } catch (err) {
+        if (!isCancelled?.()) {
+          console.error('Cloud sync error:', err);
+          setCloudStatus('error');
+          setCloudError(formatCloudError(err));
+        }
+      }
+    },
+    [formatCloudError, rebuildAtlasWithOverrides]
+  );
+
+  const handleManualCloudSync = useCallback(async () => {
+    const currentUser = userRef.current;
+    if (!currentUser) return;
+    await flushPendingCloudSaves();
+    await syncFromCloudForUser(currentUser);
+  }, [flushPendingCloudSaves, syncFromCloudForUser]);
+
+  const handleCloudSignIn = useCallback(async () => {
+    setCloudError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      const isTopLevelWindow = window.self === window.top;
+      if (
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          console.error('Redirect sign-in error:', redirectErr);
+        }
+      }
+      console.error('Google sign-in error:', err);
+      setCloudStatus('error');
+      setCloudError(
+        code === 'auth/popup-blocked'
+          ? 'ブラウザでポップアップがブロックされました。ポップアップを許可して再試行してください。'
+          : 'Googleログインに失敗しました。ブラウザ設定をご確認のうえ再試行してください。'
+      );
+    }
+  }, []);
+
+  const handleCloudSignOut = useCallback(async () => {
+    await flushPendingCloudSaves();
+    await signOut(auth);
+    setCloudStatus('local');
+    setCloudError(null);
+  }, [flushPendingCloudSaves]);
+
+  // Firebase Auth listener & redirect result check
+  useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      console.error('Redirect result error:', err);
+      setCloudStatus('error');
+      setCloudError('Googleログインのリダイレクト処理に失敗しました。もう一度お試しください。');
+    });
+
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      userRef.current = nextUser;
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setCloudStatus('local');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let cancelled = false;
+    void syncFromCloudForUser(user, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, syncFromCloudForUser, user]);
+
+  // Flush pending cloud writes when backgrounding/closing the browser on mobile or PC
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPendingCloudSaves();
+      }
+    };
+    const onPageHide = () => {
+      void flushPendingCloudSaves();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushPendingCloudSaves]);
 
   // Initialize WebGL Engine, apply saved sprite overrides, and start 60fps loop
   useEffect(() => {
@@ -223,14 +593,9 @@ export default function App() {
     game.setCustomStage(customStage);
     gameRef.current = game;
 
-    let cancelled = false;
     const savedOverrides = loadSpriteOverrides();
     if (Object.keys(savedOverrides).length > 0) {
-      applySpriteOverridesToAtlas(atlasCanvas, savedOverrides).then(() => {
-        if (cancelled) return;
-        engine.updateAtlasTexture(atlasCanvas);
-        setAtlasVersion((v) => v + 1);
-      });
+      void rebuildAtlasWithOverrides(savedOverrides);
     }
 
     let rafId = 0;
@@ -255,7 +620,7 @@ export default function App() {
     rafId = requestAnimationFrame(frame);
 
     return () => {
-      cancelled = true;
+      atlasBuildSeqRef.current++;
       cancelAnimationFrame(rafId);
       engine.destroy();
       engineRef.current = null;
@@ -268,28 +633,21 @@ export default function App() {
   useEffect(() => {
     const onBlur = () => {
       inputRef.current.pointerDown = false;
-      inputRef.current.pointerTargetX = null;
-      inputRef.current.pointerTargetY = null;
       inputRef.current.touchActive = false;
+      mouseLastPosRef.current = null;
       dragPointerRef.current.id = null;
     };
     window.addEventListener('blur', onBlur);
     return () => window.removeEventListener('blur', onBlur);
   }, []);
 
-  const updateMouseTargetFromPointer = useCallback((clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+  // PC Mouse Relative Movement + Click Fire / Smartphone Relative Swipe
+  const handleCanvasPointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && hud.mode === 'PLAYING') {
+      mouseLastPosRef.current = { x: e.clientX, y: e.clientY };
+    }
+  };
 
-    const logicalX = ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH - TILE_SIZE / 2;
-    const logicalY = ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT - TILE_SIZE / 2;
-    inputRef.current.pointerTargetX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, logicalX));
-    inputRef.current.pointerTargetY = Math.max(20, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, logicalY));
-  }, []);
-
-  // PC Mouse Follow + Click Fire / Smartphone Relative Swipe
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (hud.mode !== 'PLAYING') return;
     e.preventDefault();
@@ -297,14 +655,13 @@ export default function App() {
 
     if (e.pointerType === 'mouse') {
       inputRef.current.pointerDown = true;
-      updateMouseTargetFromPointer(e.clientX, e.clientY);
+      mouseLastPosRef.current = { x: e.clientX, y: e.clientY };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
 
     // Touch / Pen: relative swipe control
-    inputRef.current.pointerTargetX = null;
-    inputRef.current.pointerTargetY = null;
+    mouseLastPosRef.current = null;
     dragPointerRef.current = {
       id: e.pointerId,
       lastX: e.clientX,
@@ -315,10 +672,30 @@ export default function App() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (hud.mode !== 'PLAYING') return;
+    if (hud.mode !== 'PLAYING') {
+      mouseLastPosRef.current = null;
+      return;
+    }
 
     if (e.pointerType === 'mouse') {
-      updateMouseTargetFromPointer(e.clientX, e.clientY);
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      if (!mouseLastPosRef.current) {
+        mouseLastPosRef.current = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      const dxScreen = e.clientX - mouseLastPosRef.current.x;
+      const dyScreen = e.clientY - mouseLastPosRef.current.y;
+      mouseLastPosRef.current = { x: e.clientX, y: e.clientY };
+
+      const scaleX = LOGICAL_WIDTH / rect.width;
+      const scaleY = LOGICAL_HEIGHT / rect.height;
+      inputRef.current.touchDeltaX += dxScreen * scaleX;
+      inputRef.current.touchDeltaY += dyScreen * scaleY;
       return;
     }
 
@@ -354,8 +731,7 @@ export default function App() {
 
   const handleCanvasPointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'mouse' && !inputRef.current.pointerDown) {
-      inputRef.current.pointerTargetX = null;
-      inputRef.current.pointerTargetY = null;
+      mouseLastPosRef.current = null;
     }
   };
 
@@ -446,8 +822,70 @@ export default function App() {
           >
             {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-sky-400" />}
           </button>
+
+          {user ? (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleManualCloudSync()}
+                title={user.email ?? user.displayName ?? 'クリックでクラウドから再読込・同期'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  cloudStatus === 'error'
+                    ? 'border-rose-500/50 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300'
+                    : cloudStatus === 'syncing'
+                      ? 'border-amber-400/50 bg-amber-500/10 text-amber-300'
+                      : 'border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {cloudStatus === 'error' ? (
+                  <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {cloudStatus === 'syncing'
+                    ? '同期中...'
+                    : cloudStatus === 'error'
+                      ? '再同期'
+                      : `同期済${Object.keys(spriteOverrides).length > 0 ? ` (${Object.keys(spriteOverrides).length})` : ''}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCloudSignOut()}
+                aria-label="ログアウト"
+                title="Googleログアウト"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-700/80 bg-[#0F1420] text-slate-400 hover:text-white hover:border-slate-500 transition-colors shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleCloudSignIn()}
+              disabled={!authReady}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/50 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-medium text-sky-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
+              <span>クラウド読込/保存</span>
+            </button>
+          )}
         </div>
       </header>
+
+      {cloudError && (
+        <div className="w-full bg-rose-950/80 border-b border-rose-500/40 px-4 py-1.5 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <span>{cloudError}</span>
+          <button
+            type="button"
+            onClick={() => setCloudError(null)}
+            className="text-rose-300 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
 
       {/* Main Play Workspace (kept mounted so WebGL context persists across Editor switches) */}
       <main
@@ -483,6 +921,7 @@ export default function App() {
                 ref={canvasRef}
                 width={LOGICAL_WIDTH}
                 height={LOGICAL_HEIGHT}
+                onPointerEnter={handleCanvasPointerEnter}
                 onPointerDown={handleCanvasPointerDown}
                 onPointerMove={handleCanvasPointerMove}
                 onPointerUp={handleCanvasPointerUp}
@@ -531,6 +970,23 @@ export default function App() {
                       STAGE / SPRITE EDIT
                     </button>
                   </div>
+
+                  {authReady && !user && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCloudSignIn()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-[11px] font-medium text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Cloud className="w-3.5 h-3.5 shrink-0" />
+                      <span>Googleログインでクラウドデータ読込</span>
+                    </button>
+                  )}
+
+                  {user && cloudStatus === 'syncing' && (
+                    <p className="text-[11px] text-amber-300 font-mono-arcade">
+                      クラウドデータを読み込み中...
+                    </p>
+                  )}
                 </div>
 
                 <div className="w-full border-t border-slate-800/80 pt-3 text-[11px] text-slate-400 leading-relaxed">
@@ -694,7 +1150,7 @@ export default function App() {
             <h3 className="font-semibold text-slate-100">操作方法 (マウス / スワイプ)</h3>
             <div className="space-y-1.5 text-slate-400 leading-relaxed">
               <p>
-                <span className="text-slate-200 font-medium">PC:</span> マウス移動で自機追従 / 左クリックでショット
+                <span className="text-slate-200 font-medium">PC:</span> マウスの相対移動で操作 / 左クリックでショット
               </p>
               <p>
                 <span className="text-slate-200 font-medium">スマホ:</span> 画面スワイプで移動 / タッチ中オートショット
