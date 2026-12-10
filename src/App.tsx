@@ -56,6 +56,7 @@ const INITIAL_HUD: HudSnapshot = {
   areaIndex: 0,
   areaSymbol: 'α',
   poweredUp: false,
+  twinCount: 0,
   areaProgress: 0,
   bossActive: false,
   bossHpRatio: 0,
@@ -514,7 +515,9 @@ export default function App() {
       setCloudError(
         code === 'auth/popup-blocked'
           ? 'ブラウザでポップアップがブロックされました。ポップアップを許可して再試行してください。'
-          : 'Googleログインに失敗しました。ブラウザ設定をご確認のうえ再試行してください。'
+          : code === 'auth/unauthorized-domain'
+            ? 'この公開ドメインが Firebase Authentication の「承認済みドメイン」に未登録です（ローカル保存はそのまま使えます）。'
+            : 'Googleログインに失敗しました。ブラウザ設定をご確認のうえ再試行してください。'
       );
     }
   }, []);
@@ -1091,7 +1094,7 @@ export default function App() {
             <div className="flex items-baseline justify-between">
               <span className="text-xs text-slate-400">SHIPS / POWER</span>
               <span className="font-mono-arcade text-sm text-slate-200">
-                {hud.lives}機 · {hud.poweredUp ? 'TWIN-WING' : 'NORMAL'}
+                {hud.lives}機 · {hud.twinCount >= 2 ? 'TWIN ×2' : hud.twinCount === 1 ? 'TWIN ×1' : 'NORMAL'}
               </span>
             </div>
           </div>

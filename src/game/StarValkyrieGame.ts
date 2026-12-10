@@ -136,17 +136,27 @@ export class StarValkyrieGame {
   private bankHoldTimer = 0;
   private twinBank: -1 | 0 | 1 = 0;
   private twinBankHoldTimer = 0;
-  private poweredUp = false;
+  private twinCount = 0; // 0..2
   private twinAngle = -Math.PI / 2;
+  private twinOrbitRx = 16;
+  private twinOrbitRy = 4;
   private invulnTimer = 0;
   private respawnTimer = 0;
   private fireCooldown = 0;
 
-  private getTwinPosition(): { x: number; y: number } {
-    return {
-      x: this.playerX + Math.cos(this.twinAngle) * 16,
-      y: this.playerY - 24 + Math.sin(this.twinAngle) * 4,
-    };
+  private getTwinPositions(): { x: number; y: number; sinY: number }[] {
+    if (this.twinCount <= 0) return [];
+    const centerY = this.playerY - (this.twinCount >= 2 ? 26 : 24);
+    const angles =
+      this.twinCount >= 2 ? [this.twinAngle, this.twinAngle + Math.PI] : [this.twinAngle];
+    return angles.map((angle) => {
+      const sinY = Math.sin(angle);
+      return {
+        x: this.playerX + Math.cos(angle) * this.twinOrbitRx,
+        y: centerY + sinY * this.twinOrbitRy,
+        sinY,
+      };
+    });
   }
 
   // Scroll & level generation
@@ -267,7 +277,9 @@ export class StarValkyrieGame {
     this.bankHoldTimer = 0;
     this.twinBank = 0;
     this.twinBankHoldTimer = 0;
-    this.poweredUp = false;
+    this.twinCount = 0;
+    this.twinOrbitRx = 16;
+    this.twinOrbitRy = 4;
     this.invulnTimer = 2.0;
     this.respawnTimer = 0;
     this.fireCooldown = 0;
@@ -567,7 +579,7 @@ export class StarValkyrieGame {
     }
 
     const prevX = this.playerX;
-    const moveSpeed = this.poweredUp ? 136 : 122;
+    const moveSpeed = this.twinCount > 0 ? 136 : 122;
     let dx = 0;
     let dy = 0;
     if (input.left) dx -= 1;
@@ -584,7 +596,7 @@ export class StarValkyrieGame {
     this.playerX += dx * moveSpeed * dt + input.touchDeltaX;
     this.playerY += dy * moveSpeed * dt + input.touchDeltaY;
 
-    const minPlayerY = this.poweredUp ? 42 : 20;
+    const minPlayerY = this.twinCount >= 2 ? 46 : this.twinCount === 1 ? 42 : 20;
     this.playerX = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, this.playerX));
     this.playerY = Math.max(minPlayerY, Math.min(LOGICAL_HEIGHT - TILE_SIZE - 6, this.playerY));
 
@@ -623,15 +635,20 @@ export class StarValkyrieGame {
       this.twinBank = 0;
     }
 
-    if (this.poweredUp) {
+    if (this.twinCount > 0) {
       this.twinAngle = (this.twinAngle + Math.PI * 1.15 * dt) % (Math.PI * 2);
+      const targetRx = this.twinCount >= 2 ? 28 : 16;
+      const targetRy = this.twinCount >= 2 ? 8 : 4;
+      const blend = Math.min(1, dt * 8);
+      this.twinOrbitRx += (targetRx - this.twinOrbitRx) * blend;
+      this.twinOrbitRy += (targetRy - this.twinOrbitRy) * blend;
     }
 
     // Firing (Auto-Fire toggle, PC mouse click, or active smartphone touch swipe)
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     const wantsFire = input.fire || input.autoFire || input.pointerDown || input.touchActive;
 
-    const maxShots = this.poweredUp ? 16 : 8;
+    const maxShots = this.twinCount >= 2 ? 24 : this.twinCount === 1 ? 16 : 8;
     if (wantsFire && this.fireCooldown <= 0 && this.shots.length < maxShots) {
       this.fireCooldown = 0.115;
       this.shots.push({
@@ -643,11 +660,11 @@ export class StarValkyrieGame {
         frameTimer: 0,
       });
 
-      if (this.poweredUp) {
-        const twin = this.getTwinPosition();
+      const twins = this.getTwinPositions();
+      for (let i = 0; i < twins.length; i++) {
         this.shots.push({
-          x: twin.x,
-          y: twin.y - 10,
+          x: twins[i].x,
+          y: twins[i].y - 10,
           vx: 0,
           vy: -320,
           powered: false,
@@ -655,7 +672,7 @@ export class StarValkyrieGame {
         });
       }
 
-      soundEngine.playShot(this.poweredUp);
+      soundEngine.playShot(this.twinCount > 0);
     }
   }
 
@@ -1257,14 +1274,22 @@ export class StarValkyrieGame {
         this.playerY + 22 > p.y + 2
       ) {
         this.pursers.splice(i, 1);
-        if (!this.poweredUp) {
-          this.twinAngle = -Math.PI / 2;
-          this.twinBank = this.playerBank;
-          this.twinBankHoldTimer = this.playerBank !== 0 ? 0.45 : 0;
+        if (this.twinCount < 2) {
+          if (this.twinCount === 0) {
+            this.twinAngle = -Math.PI / 2;
+            this.twinOrbitRx = 16;
+            this.twinOrbitRy = 4;
+            this.twinBank = this.playerBank;
+            this.twinBankHoldTimer = this.playerBank !== 0 ? 0.45 : 0;
+          }
+          this.twinCount = Math.min(2, this.twinCount + 1);
+          this.addScore(2000);
+          const label = this.twinCount >= 2 ? 'TWIN ×2 +2000' : 'TWIN POWER +2000';
+          this.addPopup(label, Math.max(10, p.x - 24), p.y - 6, 1.2, 0.3, 0.9, 1);
+        } else {
+          this.addScore(3000);
+          this.addPopup('MAX TWIN +3000', Math.max(10, p.x - 24), p.y - 6, 1.2, 1, 0.85, 0.3);
         }
-        this.poweredUp = true;
-        this.addScore(2000);
-        this.addPopup('TWIN POWER +2000', Math.max(10, p.x - 24), p.y - 6, 1.2, 0.3, 0.9, 1);
         soundEngine.playPowerUp();
         this.emitHud();
         continue;
@@ -1289,13 +1314,22 @@ export class StarValkyrieGame {
   private handlePlayerHit(): void {
     if (this.invulnTimer > 0 || this.respawnTimer > 0) return;
 
-    if (this.poweredUp) {
-      // Twin unit absorbs 1 hit!
-      const twin = this.getTwinPosition();
-      this.poweredUp = false;
+    if (this.twinCount > 0) {
+      // One Twin unit absorbs 1 hit!
+      const twins = this.getTwinPositions();
+      const lostTwin = twins[twins.length - 1] ?? { x: this.playerX, y: this.playerY - 24 };
+      this.twinCount = Math.max(0, this.twinCount - 1);
       this.invulnTimer = 1.8;
-      this.spawnExplosion(twin.x, twin.y, 1.1);
-      this.addPopup('TWIN LOST', Math.max(8, twin.x - 18), Math.max(20, twin.y - 6), 1.0, 1, 0.55, 0.2);
+      this.spawnExplosion(lostTwin.x, lostTwin.y, 1.1);
+      this.addPopup(
+        'TWIN LOST',
+        Math.max(8, lostTwin.x - 18),
+        Math.max(20, lostTwin.y - 6),
+        1.0,
+        1,
+        0.55,
+        0.2
+      );
       soundEngine.playExplosion(false);
       this.emitHud();
       return;
@@ -1345,7 +1379,8 @@ export class StarValkyrieGame {
       lives: Math.max(0, this.lives),
       areaIndex: this.areaIndex,
       areaSymbol: this.getAreaSymbol(),
-      poweredUp: this.poweredUp,
+      poweredUp: this.twinCount > 0,
+      twinCount: this.twinCount,
       areaProgress: Math.min(1, this.areaScroll / this.getCurrentAreaLength()),
       bossActive: this.boss.active,
       bossHpRatio: this.boss.active ? Math.max(0, this.boss.hp / this.boss.maxHp) : 0,
@@ -1467,13 +1502,15 @@ export class StarValkyrieGame {
       if (!blinkSkip) {
         const thrusterFrame = Math.floor(this.globalTime * 16) % 2;
 
-        if (this.poweredUp) {
-          const twin = this.getTwinPosition();
+        if (this.twinCount > 0) {
+          const twins = this.getTwinPositions().sort((a, b) => a.sinY - b.sinY);
           let twinTile: number;
           if (this.twinBank < 0) twinTile = SPRITES.PLAYER_PWR_1;
           else if (this.twinBank > 0) twinTile = SPRITES.PLAYER_PWR_2;
           else twinTile = SPRITES.PLAYER_PWR_0;
-          e.drawSprite(twinTile, twin.x, twin.y);
+          for (let i = 0; i < twins.length; i++) {
+            e.drawSprite(twinTile, twins[i].x, twins[i].y);
+          }
         }
 
         let playerTile: number;
