@@ -121,6 +121,9 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   const [clipboard, setClipboard] = useState<ClipboardBuffer | null>(null);
   const [floatingPaste, setFloatingPaste] = useState<FloatingPaste | null>(null);
   const [skipTransparentPaste, setSkipTransparentPaste] = useState(false);
+  const [jsonCopied, setJsonCopied] = useState(false);
+
+  const overrideCount = useMemo(() => Object.keys(overrides).length, [overrides]);
 
   const selectedEntry = useMemo(
     () => SPRITE_CATALOG.find((e) => e.id === selectedEntryId) ?? SPRITE_CATALOG[0],
@@ -829,6 +832,42 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     a.click();
   };
 
+  const buildOverridesJson = () => {
+    const payload: Record<string, string> = {};
+    const keys = Object.keys(overrides)
+      .map(Number)
+      .filter((id) => Number.isInteger(id))
+      .sort((a, b) => a - b);
+    for (const tileId of keys) {
+      payload[String(tileId)] = encodeTileToDataUrl(atlasCanvas, tileId) || overrides[tileId];
+    }
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const handleExportOverridesJson = () => {
+    if (overrideCount === 0) return;
+    const json = buildOverridesJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'star-valkyrie-sprites.json';
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleCopyOverridesJson = async () => {
+    if (overrideCount === 0) return;
+    const json = buildOverridesJson();
+    try {
+      await navigator.clipboard.writeText(json);
+      setJsonCopied(true);
+      window.setTimeout(() => setJsonCopied(false), 2000);
+    } catch {
+      handleExportOverridesJson();
+    }
+  };
+
   const handleImportPng = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1363,6 +1402,48 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
             onChange={handleImportPng}
             className="hidden"
           />
+        </div>
+
+        {/* Built-in Preset Export */}
+        <div className="border-t border-slate-800 pt-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-300">組み込み用データ書き出し</span>
+            <span className="font-mono-arcade text-slate-400">編集済 {overrideCount}件</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportOverridesJson}
+              disabled={overrideCount === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-sky-500/50 bg-sky-500/15 hover:bg-sky-500/25 text-xs text-sky-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>全スプライトJSON保存</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyOverridesJson()}
+              disabled={overrideCount === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs text-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {jsonCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>コピーしました!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>JSONをコピー</span>
+                </>
+              )}
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {overrideCount > 0
+              ? '保存またはコピーしたJSONをチャットへ送ると、初期データとしてプログラムへ組み込めます。'
+              : 'クラウド同期または編集したスプライトがある場合に書き出せます。'}
+          </p>
         </div>
       </div>
     </div>
