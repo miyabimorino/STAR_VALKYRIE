@@ -13,11 +13,8 @@ export const SPRITES = {
   PLAYER_PWR_1: 89,
   PLAYER_PWR_2: 90,
 
-  // Purser / Power-Up Ship (24x24, 4 animation patterns)
+  // Purser / Power-Up Ship (24x24, 1 pattern)
   PURSER_0: 8,
-  PURSER_1: 9,
-  PURSER_2: 10,
-  PURSER_3: 11,
 
   // Projectiles (24x24 cells)
   SHOT_NORMAL_0: 12,
@@ -422,43 +419,29 @@ export function createSpriteAtlasCanvas(): HTMLCanvasElement {
   drawPattern(ctx, SPRITES.PLAYER_PWR_2, mirrorRows(twinFrame1));
 
   // =========================================================
-  // 3. PURSER POWER-UP MODULE (24x24, 4 animation patterns)
+  // 3. PURSER POWER-UP MODULE (24x24, 1 pattern)
   // =========================================================
-  const purserColors = [
-    ['Y', 'W', 'C'],
-    ['C', 'Y', 'W'],
-    ['O', 'W', 'C'],
-    ['W', 'C', 'Y'],
-  ];
-  for (let f = 0; f < 4; f++) {
-    const [outer, mid, core] = purserColors[f];
-    withTileCtx(ctx, SPRITES.PURSER_0 + f, (plot) => {
-      for (let y = 0; y < 24; y++) {
-        for (let x = 0; x < 24; x++) {
-          const dx = x - 11.5;
-          const dy = y - 11.5;
-          const dist = Math.hypot(dx, dy);
-          if (dist > 11.2 || dist < 1.5 && f % 2 === 1) {
-            if (dist < 1.5) plot(x, y, 'W');
-            continue;
-          }
-          if (dist >= 9.6) plot(x, y, outer);
-          else if (dist >= 7.6) plot(x, y, mid);
-          else if (dist >= 5.2) plot(x, y, core);
-          else if (dist >= 2.8) plot(x, y, mid);
-          else plot(x, y, 'W');
-        }
+  withTileCtx(ctx, SPRITES.PURSER_0, (plot) => {
+    for (let y = 0; y < 24; y++) {
+      for (let x = 0; x < 24; x++) {
+        const dx = x - 11.5;
+        const dy = y - 11.5;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 11.2) continue;
+        if (dist >= 9.6) plot(x, y, 'Y');
+        else if (dist >= 7.6) plot(x, y, 'W');
+        else if (dist >= 5.2) plot(x, y, 'C');
+        else if (dist >= 2.8) plot(x, y, 'W');
+        else plot(x, y, 'W');
       }
-      // 4 energy prongs rotating slightly across frames
-      const rot = (f * Math.PI) / 4;
-      for (let k = 0; k < 4; k++) {
-        const a = rot + (k * Math.PI) / 2;
-        for (let r = 8; r <= 11; r++) {
-          plot(11.5 + Math.cos(a) * r, 11.5 + Math.sin(a) * r, 'W');
-        }
+    }
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      for (let r = 8; r <= 11; r++) {
+        plot(11.5 + Math.cos(a) * r, 11.5 + Math.sin(a) * r, 'W');
       }
-    });
-  }
+    }
+  });
 
   // =========================================================
   // 4. PROJECTILES (24x24 cells)
@@ -1036,12 +1019,7 @@ export const SPRITE_CATALOG: SpriteCatalogEntry[] = [
     id: 'purser',
     label: 'パーサー (合体機)',
     category: 'player',
-    frames: [
-      { tileId: SPRITES.PURSER_0, name: 'Frame 1' },
-      { tileId: SPRITES.PURSER_1, name: 'Frame 2' },
-      { tileId: SPRITES.PURSER_2, name: 'Frame 3' },
-      { tileId: SPRITES.PURSER_3, name: 'Frame 4' },
-    ],
+    frames: [{ tileId: SPRITES.PURSER_0, name: 'パターン 1' }],
   },
   {
     id: 'enemy_spinner',

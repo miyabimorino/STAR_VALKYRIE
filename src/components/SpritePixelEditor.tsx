@@ -75,6 +75,10 @@ interface FloatingPaste {
 const CANVAS_DRAW_SIZE = 360; // 24 * 15 = 360px
 const PIXEL_CELL = CANVAS_DRAW_SIZE / TILE_SIZE; // 15px
 
+const EDITOR_BG_COLOR_STORAGE_KEY = 'star_valkyrie_editor_bg_color';
+const EDITOR_BG_CHECKER_STORAGE_KEY = 'star_valkyrie_editor_bg_checker';
+const DEFAULT_TRANSPARENT_BG = '#0C1220';
+
 function hexToRgba(hex: string): [number, number, number, number] {
   const clean = hex.replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16) || 0;
@@ -86,6 +90,23 @@ function hexToRgba(hex: string): [number, number, number, number] {
 function rgbaToHex(r: number, g: number, b: number): string {
   const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function getTransparentBackdropColors(hex: string, useChecker: boolean): [string, string, boolean] {
+  const normalized = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : DEFAULT_TRANSPARENT_BG;
+  const [r, g, b] = hexToRgba(normalized);
+  const lum = (r * 299 + g * 587 + b * 114) / 1000;
+  const isLight = lum > 160;
+  if (!useChecker) {
+    return [normalized, normalized, isLight];
+  }
+  if (normalized === DEFAULT_TRANSPARENT_BG) {
+    return ['#0C1220', '#131C30', false];
+  }
+  const delta = lum < 128 ? 18 : -18;
+  const clampByte = (v: number) => Math.max(0, Math.min(255, v));
+  const alt = rgbaToHex(clampByte(r + delta), clampByte(g + delta), clampByte(b + delta));
+  return [normalized, alt, isLight];
 }
 
 export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
@@ -122,6 +143,33 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   const [floatingPaste, setFloatingPaste] = useState<FloatingPaste | null>(null);
   const [skipTransparentPaste, setSkipTransparentPaste] = useState(false);
   const [jsonCopied, setJsonCopied] = useState(false);
+  const [transparentBgColor, setTransparentBgColor] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(EDITOR_BG_COLOR_STORAGE_KEY);
+      if (saved && /^#[0-9A-Fa-f]{6}$/.test(saved)) return saved.toUpperCase();
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_TRANSPARENT_BG;
+  });
+  const [transparentChecker, setTransparentChecker] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(EDITOR_BG_CHECKER_STORAGE_KEY);
+      if (saved === '0') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EDITOR_BG_COLOR_STORAGE_KEY, transparentBgColor);
+      window.localStorage.setItem(EDITOR_BG_CHECKER_STORAGE_KEY, transparentChecker ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [transparentBgColor, transparentChecker]);
 
   const overrideCount = useMemo(() => Object.keys(overrides).length, [overrides]);
 
@@ -177,6 +225,10 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
 
     const imgData = getTileImageData(atlasCanvas, selectedTileId);
     const data = imgData.data;
+    const [bgEven, bgOdd, isLightBg] = getTransparentBackdropColors(
+      transparentBgColor,
+      transparentChecker
+    );
 
     for (let y = 0; y < TILE_SIZE; y++) {
       for (let x = 0; x < TILE_SIZE; x++) {
@@ -186,9 +238,8 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
         const b = data[idx + 2];
         const a = data[idx + 3];
 
-        // Checkerboard background for transparency
-        const checker = (x + y) % 2 === 0 ? '#0C1220' : '#131C30';
-        ctx.fillStyle = checker;
+        // Customizable transparent backdrop (solid or checkerboard)
+        ctx.fillStyle = (x + y) % 2 === 0 ? bgEven : bgOdd;
         ctx.fillRect(x * PIXEL_CELL, y * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
 
         if (a > 0) {
@@ -213,15 +264,13 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
           const a = floatingPaste.pixels[pIdx + 3];
           if (a === 0) {
             if (!skipTransparentPaste) {
-              const checker = (dx + dy) % 2 === 0 ? '#0C1220' : '#131C30';
-              ctx.fillStyle = checker;
+              ctx.fillStyle = (dx + dy) % 2 === 0 ? bgEven : bgOdd;
               ctx.fillRect(dx * PIXEL_CELL, dy * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
             }
             continue;
           }
           if (a < 255) {
-            const checker = (dx + dy) % 2 === 0 ? '#0C1220' : '#131C30';
-            ctx.fillStyle = checker;
+            ctx.fillStyle = (dx + dy) % 2 === 0 ? bgEven : bgOdd;
             ctx.fillRect(dx * PIXEL_CELL, dy * PIXEL_CELL, PIXEL_CELL, PIXEL_CELL);
           }
           ctx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
@@ -231,7 +280,7 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     }
 
     if (showGrid) {
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      ctx.strokeStyle = isLightBg ? 'rgba(15, 23, 42, 0.22)' : 'rgba(148, 163, 184, 0.22)';
       ctx.lineWidth = 1;
       for (let i = 1; i < TILE_SIZE; i++) {
         const pos = i * PIXEL_CELL + 0.5;
@@ -246,7 +295,7 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
         ctx.stroke();
       }
       // Center crosshair guide (12px mark)
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.strokeStyle = isLightBg ? 'rgba(2, 132, 199, 0.5)' : 'rgba(56, 189, 248, 0.35)';
       ctx.beginPath();
       ctx.moveTo(12 * PIXEL_CELL + 0.5, 0);
       ctx.lineTo(12 * PIXEL_CELL + 0.5, CANVAS_DRAW_SIZE);
@@ -295,6 +344,8 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     selection,
     showGrid,
     skipTransparentPaste,
+    transparentBgColor,
+    transparentChecker,
   ]);
 
   useEffect(() => {
@@ -305,6 +356,7 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
   useEffect(() => {
     let frameIndex = 0;
     const frames = selectedEntry.frames;
+    const [bgEven, bgOdd] = getTransparentBackdropColors(transparentBgColor, transparentChecker);
     const drawFrame = () => {
       const c = animPreviewRef.current;
       if (!c) return;
@@ -314,10 +366,23 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
       const { ox, oy } = getTileOrigin(tid);
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, c.width, c.height);
+      if (bgEven === bgOdd) {
+        ctx.fillStyle = bgEven;
+        ctx.fillRect(0, 0, c.width, c.height);
+      } else {
+        const cell = c.width / TILE_SIZE;
+        for (let y = 0; y < TILE_SIZE; y++) {
+          for (let x = 0; x < TILE_SIZE; x++) {
+            ctx.fillStyle = (x + y) % 2 === 0 ? bgEven : bgOdd;
+            ctx.fillRect(x * cell, y * cell, cell, cell);
+          }
+        }
+      }
       ctx.drawImage(atlasCanvas, ox, oy, TILE_SIZE, TILE_SIZE, 0, 0, c.width, c.height);
     };
 
     drawFrame();
+    if (frames.length <= 1) return;
     const intervalMs = Math.max(50, Math.round(1000 / animFps));
     const id = window.setInterval(() => {
       frameIndex = (frameIndex + 1) % frames.length;
@@ -325,7 +390,7 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
     }, intervalMs);
 
     return () => window.clearInterval(id);
-  }, [animFps, atlasCanvas, atlasVersion, selectedEntry]);
+  }, [animFps, atlasCanvas, atlasVersion, selectedEntry, transparentBgColor, transparentChecker]);
 
   const pushUndoSnapshot = useCallback(() => {
     const snap = getTileImageData(atlasCanvas, selectedTileId);
@@ -1047,6 +1112,49 @@ export const SpritePixelEditor: React.FC<SpritePixelEditorProps> = ({
             />
             <span>グリッド</span>
           </label>
+        </div>
+
+        <div className="w-full max-w-[360px] flex items-center justify-between gap-2 flex-wrap text-xs bg-[#090D16] border border-slate-800 rounded-lg px-2.5 py-1.5">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <span className="text-[11px] text-slate-400">透明色</span>
+            <input
+              type="color"
+              aria-label="透明色を選択"
+              value={transparentBgColor}
+              onChange={(e) => setTransparentBgColor(e.target.value.toUpperCase())}
+              className="w-6 h-6 rounded border border-slate-600 bg-transparent cursor-pointer"
+            />
+            <span className="text-[11px] font-mono-arcade text-slate-300">
+              {transparentBgColor.toUpperCase()}
+            </span>
+          </label>
+          <div className="flex items-center gap-1.5">
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer mr-1">
+              <input
+                type="checkbox"
+                checked={transparentChecker}
+                onChange={(e) => setTransparentChecker(e.target.checked)}
+                className="accent-sky-400 cursor-pointer"
+              />
+              <span>市松</span>
+            </label>
+            {(['#0C1220', '#000000', '#64748B', '#FFFFFF', '#00B140', '#FF00FF'] as const).map(
+              (preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  title={`透明色を ${preset} に変更`}
+                  onClick={() => setTransparentBgColor(preset)}
+                  className={`w-4 h-4 rounded-sm border cursor-pointer ${
+                    transparentBgColor.toUpperCase() === preset
+                      ? 'border-sky-400 ring-1 ring-sky-400'
+                      : 'border-slate-600'
+                  }`}
+                  style={{ backgroundColor: preset }}
+                />
+              )
+            )}
+          </div>
         </div>
 
         <canvas

@@ -1445,11 +1445,10 @@ export class StarValkyrieGame {
       });
     }
 
-    // 4. Purser Power-Up Capsules (24x24, 4 animation patterns)
-    const purserFrame = Math.floor(this.globalTime * 10) % 4;
+    // 4. Purser Power-Up Capsules (24x24, static 1 pattern)
     for (let i = 0; i < this.pursers.length; i++) {
       const p = this.pursers[i];
-      e.drawSprite(SPRITES.PURSER_0 + purserFrame, p.x, p.y);
+      e.drawSprite(SPRITES.PURSER_0, p.x, p.y);
     }
 
     // 5. Player Shots (24x24 cells)
