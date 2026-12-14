@@ -24,7 +24,7 @@ import {
   SpriteOverridesMap,
 } from './types';
 
-export const CUSTOM_STAGE_DOC_ID = 'custom_main';
+const CUSTOM_STAGE_DOC_ID = 'custom_main';
 
 const DATA_URL_PNG_REGEX = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 

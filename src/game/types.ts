@@ -11,7 +11,6 @@ export interface HudSnapshot {
   lives: number;
   areaIndex: number;
   areaSymbol: string;
-  poweredUp: boolean;
   twinCount: number;
   areaProgress: number; // 0..1
   bossActive: boolean;

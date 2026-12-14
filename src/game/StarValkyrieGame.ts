@@ -5,7 +5,7 @@ import {
   WebGLSpriteEngine,
 } from '../engine/WebGLSpriteEngine';
 import { soundEngine } from './sound';
-import { drawPixelText, SPRITES } from './spriteAtlas';
+import { drawPixelText, PURSER_BARRIER_ATLAS, SPRITES } from './spriteAtlas';
 import {
   CustomEnemySpawn,
   CustomStageData,
@@ -35,12 +35,10 @@ interface PlayerShot {
   y: number;
   vx: number;
   vy: number;
-  powered: boolean;
   frameTimer: number;
 }
 
 interface Enemy {
-  id: number;
   kind: EnemyKind;
   x: number;
   y: number;
@@ -78,7 +76,6 @@ interface PurserPickup {
   y: number;
   vx: number;
   vy: number;
-  age: number;
 }
 
 interface Explosion {
@@ -173,7 +170,6 @@ export class StarValkyrieGame {
   private purserSpawnedInArea = false;
   private areaClearTimer = 0;
   private warningTimer = 0;
-  private nextEnemyId = 1;
 
   // Custom stage support
   private customStage: CustomStageData | null = null;
@@ -656,7 +652,6 @@ export class StarValkyrieGame {
         y: this.playerY - 10,
         vx: 0,
         vy: -320,
-        powered: false,
         frameTimer: 0,
       });
 
@@ -667,7 +662,6 @@ export class StarValkyrieGame {
           y: twins[i].y - 10,
           vx: 0,
           vy: -320,
-          powered: false,
           frameTimer: 0,
         });
       }
@@ -737,7 +731,6 @@ export class StarValkyrieGame {
         y: -24,
         vx: (Math.random() > 0.5 ? 1 : -1) * 28,
         vy: 52,
-        age: 0,
       });
     }
 
@@ -764,7 +757,6 @@ export class StarValkyrieGame {
         y: -24,
         vx: baseX < LOGICAL_WIDTH / 2 ? 24 : -24,
         vy: 52,
-        age: 0,
       });
       return;
     }
@@ -784,7 +776,6 @@ export class StarValkyrieGame {
       for (let i = -1; i <= 1; i++) {
         const x = Math.max(4, Math.min(LOGICAL_WIDTH - TILE_SIZE - 4, baseX + i * 26));
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind,
           x,
           y: -26 - Math.abs(i) * 18,
@@ -802,7 +793,6 @@ export class StarValkyrieGame {
     } else if (sp.formation === 'line_3') {
       for (let i = 0; i < 3; i++) {
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind,
           x: baseX,
           y: -26 - i * 26,
@@ -819,7 +809,6 @@ export class StarValkyrieGame {
       }
     } else {
       this.enemies.push({
-        id: this.nextEnemyId++,
         kind,
         x: baseX,
         y: -26,
@@ -846,7 +835,6 @@ export class StarValkyrieGame {
       const cx = 64 + Math.random() * (LOGICAL_WIDTH - 152);
       for (let i = -2; i <= 2; i++) {
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind: 'spinner',
           x: cx + i * 26,
           y: -26 - Math.abs(i) * 18,
@@ -867,7 +855,6 @@ export class StarValkyrieGame {
       const startX = fromLeft ? 34 : LOGICAL_WIDTH - 58;
       for (let i = 0; i < 4; i++) {
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind: 'swoop',
           x: startX,
           y: -26 - i * 28,
@@ -887,7 +874,6 @@ export class StarValkyrieGame {
       for (let i = 0; i < 2; i++) {
         const x = i === 0 ? 40 : LOGICAL_WIDTH - 64;
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind: 'saucer',
           x,
           y: -28 - i * 20,
@@ -906,7 +892,6 @@ export class StarValkyrieGame {
       // Phantom Splitters diving toward player X
       for (let i = 0; i < 3; i++) {
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind: 'phantom',
           x: 24 + i * 84,
           y: -26 - i * 16,
@@ -926,7 +911,6 @@ export class StarValkyrieGame {
       for (let i = 0; i < 6; i++) {
         const side = i % 2 === 0 ? 16 : LOGICAL_WIDTH - 40;
         this.enemies.push({
-          id: this.nextEnemyId++,
           kind: 'spinner',
           x: side,
           y: -24 - i * 24,
@@ -1015,7 +999,7 @@ export class StarValkyrieGame {
           s.y + 12 > e.y + 2
         ) {
           this.shots.splice(j, 1);
-          e.hp -= s.powered ? 2 : 1;
+          e.hp -= 1;
           e.flashTimer = 0.09;
           if (e.hp <= 0) {
             destroyed = true;
@@ -1084,7 +1068,7 @@ export class StarValkyrieGame {
           s.y + 12 > gy + 2
         ) {
           this.shots.splice(j, 1);
-          gt.hp -= s.powered ? 2 : 1;
+          gt.hp -= 1;
           gt.flashTimer = 0.09;
           if (gt.hp <= 0) {
             gt.destroyed = true;
@@ -1199,7 +1183,7 @@ export class StarValkyrieGame {
         s.y + 14 > b.y + 4
       ) {
         this.shots.splice(j, 1);
-        const dmg = b.state === 'open' ? (s.powered ? 2 : 1) : 0.35;
+        const dmg = b.state === 'open' ? 1 : 0.35;
         b.hp -= dmg;
         b.flashTimer = 0.08;
         soundEngine.playHit();
@@ -1257,7 +1241,6 @@ export class StarValkyrieGame {
   private updatePursers(dt: number): void {
     for (let i = this.pursers.length - 1; i >= 0; i--) {
       const p = this.pursers[i];
-      p.age += dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
 
@@ -1379,7 +1362,6 @@ export class StarValkyrieGame {
       lives: Math.max(0, this.lives),
       areaIndex: this.areaIndex,
       areaSymbol: this.getAreaSymbol(),
-      poweredUp: this.twinCount > 0,
       twinCount: this.twinCount,
       areaProgress: Math.min(1, this.areaScroll / this.getCurrentAreaLength()),
       bossActive: this.boss.active,
@@ -1445,20 +1427,36 @@ export class StarValkyrieGame {
       });
     }
 
-    // 4. Purser Power-Up Capsules (24x24, static 1 pattern)
+    // 4. Purser Power-Up Capsules (24x24, static 1 pattern + periodic barrier circle)
+    const barrierColors: [number, number, number][] = [
+      [0.22, 0.82, 1.0],  // Cyan
+      [1.0, 0.86, 0.22],  // Gold
+      [0.96, 0.34, 0.9],  // Magenta
+      [0.26, 0.96, 0.56], // Emerald
+    ];
+    const [br, bg, bb] = barrierColors[Math.floor(this.globalTime * 5) % barrierColors.length];
+    const barrierOffset = (PURSER_BARRIER_ATLAS.size - TILE_SIZE) / 2;
     for (let i = 0; i < this.pursers.length; i++) {
       const p = this.pursers[i];
       e.drawSprite(SPRITES.PURSER_0, p.x, p.y);
+      e.drawSubAtlas(
+        PURSER_BARRIER_ATLAS.px,
+        PURSER_BARRIER_ATLAS.py,
+        PURSER_BARRIER_ATLAS.size,
+        PURSER_BARRIER_ATLAS.size,
+        p.x - barrierOffset,
+        p.y - barrierOffset,
+        PURSER_BARRIER_ATLAS.size,
+        PURSER_BARRIER_ATLAS.size,
+        { r: br, g: bg, b: bb, a: 0.88 }
+      );
     }
 
     // 5. Player Shots (24x24 cells)
     for (let i = 0; i < this.shots.length; i++) {
       const s = this.shots[i];
       const f = Math.floor(s.frameTimer * 24) % 2;
-      const tileId = s.powered
-        ? SPRITES.SHOT_POWER_0 + f
-        : SPRITES.SHOT_NORMAL_0 + f;
-      e.drawSprite(tileId, s.x, s.y);
+      e.drawSprite(SPRITES.SHOT_NORMAL_0 + f, s.x, s.y);
     }
 
     // 6. Air Enemies (24x24, 4 animation patterns per type)

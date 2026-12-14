@@ -7,10 +7,6 @@ class ArcadeSoundEngine {
     this.muted = muted;
   }
 
-  public isMuted(): boolean {
-    return this.muted;
-  }
-
   public unlock(): void {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {

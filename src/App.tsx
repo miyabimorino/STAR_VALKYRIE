@@ -22,7 +22,6 @@ import {
 import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
-  TILE_SIZE,
   WebGLSpriteEngine,
 } from './engine/WebGLSpriteEngine';
 import { StarValkyrieGame } from './game/StarValkyrieGame';
@@ -55,7 +54,6 @@ const INITIAL_HUD: HudSnapshot = {
   lives: 3,
   areaIndex: 0,
   areaSymbol: 'α',
-  poweredUp: false,
   twinCount: 0,
   areaProgress: 0,
   bossActive: false,

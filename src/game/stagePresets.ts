@@ -1,9 +1,9 @@
 import { SPRITES } from './spriteAtlas';
 import { CustomEnemySpawn, CustomGroundPlacement, CustomStageData } from './types';
 
-export const CUSTOM_STAGE_STORAGE_KEY = 'star_valkyrie_custom_stage_v1';
+const CUSTOM_STAGE_STORAGE_KEY = 'star_valkyrie_custom_stage_v1';
 export const STAGE_COLS = 10;
-export const DEFAULT_STAGE_ROWS = 108; // 108 * 24 = 2592px scroll before Boss
+const DEFAULT_STAGE_ROWS = 108; // 108 * 24 = 2592px scroll before Boss
 
 export const TERRAIN_BRUSH_TILES: { tileId: number; label: string }[] = [
   { tileId: SPRITES.TILE_VOID, label: '宇宙空間 (消去)' },
@@ -45,23 +45,10 @@ export function createDefaultCustomStage(enabled = false): CustomStageData {
           row[c] = (c + r) % 2 === 0 ? SPRITES.TILE_PLATE_A : SPRITES.TILE_PLATE_B;
         }
       }
-
-      if (r > 6 && rightCol - leftCol >= 3) {
-        const hash = Math.abs(r * 73856093) % 100;
-        if (hash < 16) {
-          const targetCol = leftCol + 1 + (hash % Math.max(1, rightCol - leftCol - 1));
-          if (targetCol !== center) {
-            const kind = hash < 4 ? 'bonus' : hash < 10 ? 'reactor' : 'turret';
-            groundTargets.push({ row, col: targetCol, kind } as unknown as CustomGroundPlacement);
-          }
-        }
-      }
     }
     rows.push(row);
   }
 
-  // Fix row index in groundTargets (above loop shadowed `row` variable name)
-  groundTargets.length = 0;
   for (let r = 7; r < DEFAULT_STAGE_ROWS - 4; r++) {
     const rowArr = rows[r];
     let leftCol = -1;

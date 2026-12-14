@@ -52,14 +52,12 @@ const FRAGMENT_SHADER_SOURCE = `
   }
 `;
 
-export interface DrawSpriteOptions {
+interface DrawSpriteOptions {
   r?: number;
   g?: number;
   b?: number;
   a?: number;
   flash?: number;
-  flipX?: boolean;
-  flipY?: boolean;
 }
 
 export class WebGLSpriteEngine {
@@ -234,15 +232,10 @@ export class WebGLSpriteEngine {
 
     // Tiny inset prevents texture bleeding on non-integer coordinates
     const eps = 0.05 / ATLAS_SIZE;
-    const u0Raw = (col * TILE_SIZE) / ATLAS_SIZE + eps;
-    const v0Raw = (row * TILE_SIZE) / ATLAS_SIZE + eps;
-    const u1Raw = ((col + 1) * TILE_SIZE) / ATLAS_SIZE - eps;
-    const v1Raw = ((row + 1) * TILE_SIZE) / ATLAS_SIZE - eps;
-
-    const u0 = opts.flipX ? u1Raw : u0Raw;
-    const u1 = opts.flipX ? u0Raw : u1Raw;
-    const v0 = opts.flipY ? v1Raw : v0Raw;
-    const v1 = opts.flipY ? v0Raw : v1Raw;
+    const u0 = (col * TILE_SIZE) / ATLAS_SIZE + eps;
+    const v0 = (row * TILE_SIZE) / ATLAS_SIZE + eps;
+    const u1 = ((col + 1) * TILE_SIZE) / ATLAS_SIZE - eps;
+    const v1 = ((row + 1) * TILE_SIZE) / ATLAS_SIZE - eps;
 
     this.pushQuad(
       x,

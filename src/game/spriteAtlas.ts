@@ -242,6 +242,12 @@ const FONT_CHARS: Record<string, string[]> = {
 const FONT_KEYS = Object.keys(FONT_CHARS);
 const FONT_BASE_Y = 400; // y = 400..431 in 512x512 atlas
 
+export const PURSER_BARRIER_ATLAS = {
+  px: 0,
+  py: 440,
+  size: 36,
+} as const;
+
 export function drawPixelText(
   engine: WebGLSpriteEngine,
   text: string,
@@ -431,7 +437,6 @@ export function createSpriteAtlasCanvas(): HTMLCanvasElement {
         if (dist >= 9.6) plot(x, y, 'Y');
         else if (dist >= 7.6) plot(x, y, 'W');
         else if (dist >= 5.2) plot(x, y, 'C');
-        else if (dist >= 2.8) plot(x, y, 'W');
         else plot(x, y, 'W');
       }
     }
@@ -881,7 +886,7 @@ export function createSpriteAtlasCanvas(): HTMLCanvasElement {
             if (d >= 10.5) sPlot(x, y, 'K');
             else if (d >= 7.5) sPlot(x, y, pulse ? 'W' : 'R');
             else if (d >= 4.5) sPlot(x, y, pulse ? 'C' : 'O');
-            else if (d >= 2.2) sPlot(x, y, pulse ? 'Y' : 'Y');
+            else if (d >= 2.2) sPlot(x, y, 'Y');
             else sPlot(x, y, 'W');
           }
         }
@@ -962,10 +967,30 @@ export function createSpriteAtlasCanvas(): HTMLCanvasElement {
     }
   }
 
+  // =========================================================
+  // 16. PURSER BARRIER RING (36x36 radial gradient + rim at y = 440)
+  // =========================================================
+  const half = (PURSER_BARRIER_ATLAS.size - 1) / 2; // 17.5
+  const ringRadius = 15.5;
+  for (let y = 0; y < PURSER_BARRIER_ATLAS.size; y++) {
+    for (let x = 0; x < PURSER_BARRIER_ATLAS.size; x++) {
+      const dist = Math.hypot(x - half, y - half);
+      const ringDist = Math.abs(dist - ringRadius);
+      const ringAlpha = Math.max(0, Math.min(1, 1 - (ringDist - 0.35) / 0.85));
+      const fillAlpha =
+        dist <= ringRadius ? 0.12 + 0.44 * Math.pow(dist / ringRadius, 1.5) : 0;
+      const alpha = Math.min(1, Math.max(fillAlpha, ringAlpha));
+      if (alpha > 0.01) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        ctx.fillRect(PURSER_BARRIER_ATLAS.px + x, PURSER_BARRIER_ATLAS.py + y, 1, 1);
+      }
+    }
+  }
+
   return canvas;
 }
 
-export interface SpriteCatalogEntry {
+interface SpriteCatalogEntry {
   id: string;
   label: string;
   category: 'player' | 'enemy' | 'terrain' | 'boss' | 'fx';
@@ -1151,7 +1176,7 @@ export const SPRITE_CATALOG: SpriteCatalogEntry[] = [
   },
 ];
 
-export const SPRITE_OVERRIDES_STORAGE_KEY = 'star_valkyrie_sprite_overrides_v1';
+const SPRITE_OVERRIDES_STORAGE_KEY = 'star_valkyrie_sprite_overrides_v1';
 
 export function getTileOrigin(tileId: number): { ox: number; oy: number } {
   const col = tileId % ATLAS_COLS;
